@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "topo-proto"
+version = "0.1.0"
+description = "Spatio-Temporal Open-World Prototype Router: a domain-agnostic online feature clustering and dynamic prototype memory middleware."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "torch>=2.5,<2.7",
+    "torchvision>=0.20,<0.22",
+    "numpy>=1.26,<3",
+    "scipy>=1.13",
+    "scikit-learn>=1.5",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+handwriting = [
+    "opencv-python-headless>=4.10",
+]
+ui = [
+    "gradio>=5.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["core", "adapters", "app", "utils"]
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu124" }
+torchvision = { index = "pytorch-cu124" }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
