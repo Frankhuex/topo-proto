@@ -262,13 +262,17 @@ class OfflineLineDetector:
         self,
         min_box_height: float = 8.0,
         min_box_width: float = 16.0,
-        det_box_thresh: float = 0.45,
-        det_unclip_ratio: float = 1.6,
+        det_thresh: float = 0.25,
+        det_box_thresh: float = 0.30,
+        det_unclip_ratio: float = 1.65,
+        det_limit_side_len: int = 1600,
     ) -> None:
         self.min_box_height = float(min_box_height)
         self.min_box_width = float(min_box_width)
+        self.det_thresh = float(det_thresh)
         self.det_box_thresh = float(det_box_thresh)
         self.det_unclip_ratio = float(det_unclip_ratio)
+        self.det_limit_side_len = int(det_limit_side_len)
         self._engine: Any = None
 
     def _get_engine(self) -> Any:
@@ -279,8 +283,10 @@ class OfflineLineDetector:
                 use_det=True,
                 use_cls=False,
                 use_rec=False,
+                det_thresh=self.det_thresh,
                 det_box_thresh=self.det_box_thresh,
                 det_unclip_ratio=self.det_unclip_ratio,
+                det_limit_side_len=self.det_limit_side_len,
             )
         return self._engine
 

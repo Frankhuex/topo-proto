@@ -22,6 +22,7 @@ from adapters.handwriting.detector import (
     unwarp_line_polygon,
 )
 from adapters.handwriting.encoder import FrozenStyleEncoder
+from adapters.handwriting.style_model import TrainedStyleEncoder
 from adapters.handwriting.graph_builder import (
     aggregate_overlapping_patches,
     build_reading_order_graph,
@@ -58,6 +59,12 @@ def parse_args() -> argparse.Namespace:
         "--backbone",
         choices=["convnext_tiny", "resnet50"],
         default="convnext_tiny",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="Optional trained DisentangledStyleNet checkpoint (.pt). If omitted, uses frozen ImageNet backbone.",
     )
     parser.add_argument("--target-height", type=int, default=64)
     parser.add_argument("--window-width", type=int, default=256)
@@ -131,13 +138,17 @@ def main() -> None:
         page_crops[pid] = crops_all
         page_line_widths[pid] = lw_map
 
-    # Stage 3: GPU runtime guard + frozen pretrained vision feature extraction
+    # Stage 3: GPU runtime guard + style feature extraction (frozen or trained)
     cfg = configure_runtime()
+    encoder_label = f"trained:{args.checkpoint.name}" if args.checkpoint else f"frozen:{args.backbone}"
     print(
         f"[Stage 2] GPU Runtime: {cfg.device} ({cfg.gpu_name}), "
-        f"vram_fraction={cfg.vram_fraction}, amp={cfg.amp_dtype}, backbone={args.backbone}"
+        f"vram_fraction={cfg.vram_fraction}, amp={cfg.amp_dtype}, encoder={encoder_label}"
     )
-    encoder = FrozenStyleEncoder(backbone=args.backbone, device=cfg.device)
+    if args.checkpoint is not None:
+        encoder = TrainedStyleEncoder(checkpoint_path=args.checkpoint, device=cfg.device)
+    else:
+        encoder = FrozenStyleEncoder(backbone=args.backbone, device=cfg.device)
     page_embeddings = {}
     for path in image_paths:
         pid = path.stem
@@ -162,7 +173,7 @@ def main() -> None:
 
     viz_dir = args.output_dir / "author_viz"
     summary: dict[str, Any] = {
-        "backbone": args.backbone,
+        "backbone": encoder_label,
         "params": {
             "target_height": args.target_height,
             "window_width": args.window_width,
