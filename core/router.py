@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 
 from core.graph import find_connected_novel_runs, smooth_assignments
 from core.memory import DynamicPrototypeMemory, l2_normalize
+from core.segmenter import robust_segment_embedding, segment_sequence_dp
 from core.types import FeedbackEvent, RoutingResult, TokenBatch
 
 
 class SpatioTemporalPrototypeRouter:
-    """Domain-agnostic open-world router with topological continuity & HITL."""
+    """Domain-agnostic open-world router with topological continuity & HITL.
+
+    Supports two routing modes for controlled ablation studies:
+      - `routing_mode="token"` (v0.1): per-token OOD persistence gate + graph smoothing.
+      - `routing_mode="segment"` (v0.2, recommended): Two-Stage Segment-then-Route
+        using exact spherical DP changepoint segmentation + robust trimmed segment
+        pooling before open-world prototype matching/expansion.
+    """
 
     def __init__(
         self,
@@ -19,6 +29,10 @@ class SpatioTemporalPrototypeRouter:
         novel_cohesion_threshold: float = 0.65,
         smooth_alpha: float = 0.5,
         smooth_iters: int = 2,
+        routing_mode: Literal["token", "segment"] = "token",
+        switch_penalty: float = 1.6,
+        min_segment_len: int = 3,
+        trim_keep_ratio: float = 0.70,
         memory: DynamicPrototypeMemory | None = None,
     ) -> None:
         self.novelty_threshold = float(novelty_threshold)
@@ -26,6 +40,10 @@ class SpatioTemporalPrototypeRouter:
         self.novel_cohesion_threshold = float(novel_cohesion_threshold)
         self.smooth_alpha = float(smooth_alpha)
         self.smooth_iters = int(smooth_iters)
+        self.routing_mode = routing_mode
+        self.switch_penalty = float(switch_penalty)
+        self.min_segment_len = max(1, int(min_segment_len))
+        self.trim_keep_ratio = float(trim_keep_ratio)
         self.memory = memory if memory is not None else DynamicPrototypeMemory()
 
     def route(
@@ -42,6 +60,67 @@ class SpatioTemporalPrototypeRouter:
                 is_novel=np.zeros((0,), dtype=bool),
                 num_classes=self.memory.num_classes,
             )
+
+        if self.routing_mode == "segment":
+            return self._route_segment_then_route(batch, update_memory=update_memory)
+        return self._route_token_level(batch, update_memory=update_memory)
+
+    def _route_segment_then_route(
+        self,
+        batch: TokenBatch,
+        update_memory: bool = True,
+    ) -> RoutingResult:
+        """Two-Stage Segment-then-Route: DP changepoint segmentation -> segment routing."""
+        n = batch.num_tokens
+        norm_embs = l2_normalize(batch.embeddings)
+
+        segments = segment_sequence_dp(
+            norm_embs,
+            switch_penalty=self.switch_penalty,
+            min_segment_len=self.min_segment_len,
+        )
+
+        labels = np.full((n,), -1, dtype=np.int64)
+        confidences = np.zeros((n,), dtype=np.float32)
+        is_novel = np.zeros((n,), dtype=bool)
+
+        for start, end in segments:
+            seg_embs = norm_embs[start:end]
+            seg_proto = robust_segment_embedding(
+                seg_embs, keep_ratio=self.trim_keep_ratio
+            )
+            best_cids, best_sims = self.memory.match(seg_proto)
+            cid = int(best_cids[0])
+            sim = float(best_sims[0])
+
+            if cid >= 0 and sim >= self.novelty_threshold:
+                labels[start:end] = cid
+                confidences[start:end] = np.clip(seg_embs @ seg_proto, 0.0, 1.0)
+                if update_memory:
+                    self.memory.update_class(cid, seg_proto)
+            else:
+                if update_memory:
+                    new_cid = self.memory.create_class(seg_proto)
+                else:
+                    new_cid = self.memory.num_classes
+                labels[start:end] = new_cid
+                confidences[start:end] = np.clip(seg_embs @ seg_proto, 0.0, 1.0)
+                is_novel[start:end] = True
+
+        return RoutingResult(
+            labels=labels,
+            confidences=confidences,
+            is_novel=is_novel,
+            num_classes=self.memory.num_classes,
+        )
+
+    def _route_token_level(
+        self,
+        batch: TokenBatch,
+        update_memory: bool = True,
+    ) -> RoutingResult:
+        """v0.1 per-token OOD persistence gate + graph label smoothing."""
+        n = batch.num_tokens
 
         norm_embs = l2_normalize(batch.embeddings)
         raw_labels, raw_sims = self.memory.match(norm_embs)

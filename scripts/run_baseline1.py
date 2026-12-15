@@ -73,6 +73,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-novel-run", type=int, default=3)
     parser.add_argument("--novel-cohesion-threshold", type=float, default=0.75)
     parser.add_argument("--smooth-alpha", type=float, default=0.55)
+    parser.add_argument(
+        "--routing-mode",
+        choices=["token", "segment"],
+        default="token",
+        help="Routing strategy: 'token' (v0.1) or 'segment' (v0.2 DP Segment-then-Route).",
+    )
+    parser.add_argument("--switch-penalty", type=float, default=1.6)
+    parser.add_argument("--min-segment-len", type=int, default=3)
     parser.add_argument("--force-redetect", action="store_true")
     return parser.parse_args()
 
@@ -164,6 +172,9 @@ def main() -> None:
         novel_cohesion_threshold=args.novel_cohesion_threshold,
         smooth_alpha=args.smooth_alpha,
         smooth_iters=2,
+        routing_mode=args.routing_mode,
+        switch_penalty=args.switch_penalty,
+        min_segment_len=args.min_segment_len,
         memory=DynamicPrototypeMemory(
             ema_decay=0.9,
             sub_prototype_threshold=0.80,
@@ -174,6 +185,7 @@ def main() -> None:
     viz_dir = args.output_dir / "author_viz"
     summary: dict[str, Any] = {
         "backbone": encoder_label,
+        "routing_mode": args.routing_mode,
         "params": {
             "target_height": args.target_height,
             "window_width": args.window_width,
@@ -182,6 +194,8 @@ def main() -> None:
             "min_novel_run": args.min_novel_run,
             "novel_cohesion_threshold": args.novel_cohesion_threshold,
             "smooth_alpha": args.smooth_alpha,
+            "switch_penalty": args.switch_penalty,
+            "min_segment_len": args.min_segment_len,
         },
         "pages": [],
     }

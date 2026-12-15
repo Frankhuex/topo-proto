@@ -196,3 +196,39 @@ def test_2d_handwriting_midline_switch_aggregation_and_hitl_merge() -> None:
         )
     )
     assert router.memory.num_classes == 2
+
+
+def test_segment_then_route_preserves_short_cameo_and_absorbs_glitch() -> None:
+    """Verify v0.2 Two-Stage Segment-then-Route DP on both glitch absorption & short turns."""
+    rng = np.random.default_rng(19)
+    basis = _make_unit_basis(dim=32, seed=19)
+    writer_a, writer_b, glitch = basis[0], basis[1], basis[15]
+
+    # 10 tokens of A (with 1 crossed-out glitch in the middle at idx 4),
+    # followed by a 4-token 1-line cameo of B, followed by 8 tokens of A.
+    seq = (
+        [_jitter(writer_a, rng, scale=0.06) for _ in range(4)]
+        + [glitch]
+        + [_jitter(writer_a, rng, scale=0.06) for _ in range(5)]
+        + [_jitter(writer_b, rng, scale=0.06) for _ in range(4)]
+        + [_jitter(writer_a, rng, scale=0.06) for _ in range(8)]
+    )
+    batch = build_temporal_batch(np.stack(seq, axis=0), window=1)
+
+    router = SpatioTemporalPrototypeRouter(
+        routing_mode="segment",
+        novelty_threshold=0.55,
+        switch_penalty=1.4,
+        min_segment_len=3,
+    )
+    res = router.route(batch)
+
+    assert res.num_classes == 2
+    # Glitch at idx 4 must be absorbed into writer_a (no ghost class)
+    a_id = int(res.labels[0])
+    b_id = int(res.labels[11])
+    assert a_id != b_id
+    assert np.all(res.labels[:10] == a_id)
+    assert np.all(res.labels[10:14] == b_id)
+    assert np.all(res.labels[14:] == a_id)
+
