@@ -78,3 +78,20 @@ Existing VLA skill tokenizers use **fixed-size VQ codebooks** (incapable of onli
 4. **Protocol 4 — Zero-Edit Cross-Modal VLA Transfer (`adapters/embodied_vla/`)**:
    - Run the **exact unmodified `core/`** on frozen DINOv2 / trajectory streams from **LIBERO** (10–20 multi-stage episodes).
    - Metrics: **Temporal Boundary F1 / IoU**, **Skill Clustering ARI/NMI**, **Unseen Skill Discovery Recall**, and **CPU latency (ms/episode)**.
+
+---
+
+## 6. Core Algorithms, Datasets & Open-Source Packages Used in `TopoProto`
+
+Complete BibTeX entries are maintained in [`references.bib`](./references.bib).
+
+| Component in `TopoProto` | Original Paper / Venue | Official Repository | How We Adapted It |
+| :--- | :--- | :--- | :--- |
+| **Backbone (`ConvNeXt-Tiny`)** | Liu et al., *A ConvNet for the 2020s*, **CVPR 2022** | `facebookresearch/ConvNeXt` (`torchvision`) | Controlled apples-to-apples backbone across Baseline 1 (frozen) and Step 4a (fine-tuned) on `64×256` strips. |
+| **Pooling (`GeM2d`)** | Radenović et al., *Fine-tuning CNN Image Retrieval with No Human Annotation*, **TPAMI 2019** | `filipradenovic/cnnimageretrieval-pytorch` | Replaced global AvgPool with learnable $p=3.0$ GeM pooling so sparse stroke features dominate over 70% blank paper. |
+| **Metric Loss (`SubCenterArcFaceHead`)** | Deng et al., *ArcFace* (**CVPR 2019**) & *Sub-center ArcFace* (**ECCV 2020**) | `deepinsight/insightface` | Used $K_{\text{sub}}=2$ sub-centers ($s=30, m=0.35$) to separate 336 writers orthogonally while tolerating intra-writer drift. |
+| **Line Detector (`OfflineLineDetector`)** | Liao et al., *DBNet* (**AAAI 2020**) + PaddleOCR PP-OCRv4 | `PaddlePaddle/PaddleOCR` & `RapidAI/RapidOCR` | Runs PP-OCRv4 DBNet strictly on CPU via `onnxruntime` (`det_box_thresh=0.30, det_limit_side_len=1600`) with JSON caching to eliminate GPU VRAM contention. |
+| **DP Changepoint (`segment_sequence_dp`)** | Killick et al., *Optimal Detection of Changepoints* (**JASA 2012**); Truong et al. (**Signal Processing 2020**) | `deepcharles/ruptures` (conceptual reference) | Derived an exact $O(D)$ prefix-sum closed form for spherical cosine dispersion $\mathcal{C}(a,b)=(b-a)-\|P[b]-P[a]\|_2$ in pure NumPy. |
+| **Training Dataset (`CASIA-HWDB 2.0`)** | Liu et al., *CASIA Online and Offline Chinese Handwriting Databases*, **ICDAR 2011** | `nlpr.ia.ac.cn/databases/handwriting/` | Custom `.dgrl` binary parser preserving writer-disjoint train (336) / unseen test (83) splits + 7-fold notebook augmentations. |
+| **Runtime Stack** | PyTorch 2 (**ASPLOS 2024**), NumPy (**Nature 2020**), scikit-learn (**JMLR 2011**), OpenCV, ONNX Runtime | Official PyPI / GitHub | Enforces `VRAM_FRACTION=0.75`, `OMP_NUM_THREADS=4`, and automatic Ampere `bf16` / Volta `fp16` detection. |
+
