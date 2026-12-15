@@ -23,6 +23,7 @@ dev = [
 ]
 handwriting = [
     "opencv-python-headless>=4.10",
+    "rapidocr-onnxruntime>=1.4",
 ]
 ui = [
     "gradio>=5.0",
