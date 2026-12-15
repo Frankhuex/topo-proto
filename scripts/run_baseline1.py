@@ -22,6 +22,7 @@ from adapters.handwriting.detector import (
     unwarp_line_polygon,
 )
 from adapters.handwriting.encoder import FrozenStyleEncoder
+from adapters.handwriting.style_model import TrainedStyleEncoder
 from adapters.handwriting.graph_builder import (
     aggregate_overlapping_patches,
     build_reading_order_graph,
@@ -59,6 +60,12 @@ def parse_args() -> argparse.Namespace:
         choices=["convnext_tiny", "resnet50"],
         default="convnext_tiny",
     )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="Optional trained DisentangledStyleNet checkpoint (.pt). If omitted, uses frozen ImageNet backbone.",
+    )
     parser.add_argument("--target-height", type=int, default=64)
     parser.add_argument("--window-width", type=int, default=256)
     parser.add_argument("--stride", type=int, default=64)
@@ -66,6 +73,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-novel-run", type=int, default=3)
     parser.add_argument("--novel-cohesion-threshold", type=float, default=0.75)
     parser.add_argument("--smooth-alpha", type=float, default=0.55)
+    parser.add_argument(
+        "--routing-mode",
+        choices=["token", "segment"],
+        default="token",
+        help="Routing strategy: 'token' (v0.1) or 'segment' (v0.2 DP Segment-then-Route).",
+    )
+    parser.add_argument("--switch-penalty", type=float, default=1.6)
+    parser.add_argument("--min-segment-len", type=int, default=3)
     parser.add_argument("--force-redetect", action="store_true")
     return parser.parse_args()
 
@@ -131,13 +146,17 @@ def main() -> None:
         page_crops[pid] = crops_all
         page_line_widths[pid] = lw_map
 
-    # Stage 3: GPU runtime guard + frozen pretrained vision feature extraction
+    # Stage 3: GPU runtime guard + style feature extraction (frozen or trained)
     cfg = configure_runtime()
+    encoder_label = f"trained:{args.checkpoint.name}" if args.checkpoint else f"frozen:{args.backbone}"
     print(
         f"[Stage 2] GPU Runtime: {cfg.device} ({cfg.gpu_name}), "
-        f"vram_fraction={cfg.vram_fraction}, amp={cfg.amp_dtype}, backbone={args.backbone}"
+        f"vram_fraction={cfg.vram_fraction}, amp={cfg.amp_dtype}, encoder={encoder_label}"
     )
-    encoder = FrozenStyleEncoder(backbone=args.backbone, device=cfg.device)
+    if args.checkpoint is not None:
+        encoder = TrainedStyleEncoder(checkpoint_path=args.checkpoint, device=cfg.device)
+    else:
+        encoder = FrozenStyleEncoder(backbone=args.backbone, device=cfg.device)
     page_embeddings = {}
     for path in image_paths:
         pid = path.stem
@@ -153,6 +172,9 @@ def main() -> None:
         novel_cohesion_threshold=args.novel_cohesion_threshold,
         smooth_alpha=args.smooth_alpha,
         smooth_iters=2,
+        routing_mode=args.routing_mode,
+        switch_penalty=args.switch_penalty,
+        min_segment_len=args.min_segment_len,
         memory=DynamicPrototypeMemory(
             ema_decay=0.9,
             sub_prototype_threshold=0.80,
@@ -162,7 +184,8 @@ def main() -> None:
 
     viz_dir = args.output_dir / "author_viz"
     summary: dict[str, Any] = {
-        "backbone": args.backbone,
+        "backbone": encoder_label,
+        "routing_mode": args.routing_mode,
         "params": {
             "target_height": args.target_height,
             "window_width": args.window_width,
@@ -171,6 +194,8 @@ def main() -> None:
             "min_novel_run": args.min_novel_run,
             "novel_cohesion_threshold": args.novel_cohesion_threshold,
             "smooth_alpha": args.smooth_alpha,
+            "switch_penalty": args.switch_penalty,
+            "min_segment_len": args.min_segment_len,
         },
         "pages": [],
     }
