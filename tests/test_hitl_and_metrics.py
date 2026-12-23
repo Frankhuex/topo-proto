@@ -166,3 +166,58 @@ def test_hitl_fastapi_workflow_merge_reassign_and_export(tmp_path: Path) -> None
     gt_res = client.post("/api/export/ground_truth").json()
     assert gt_res["num_spans"] == 2
     assert gt_out.exists()
+
+
+def test_project_zip_export_load_and_new_with_reference(tmp_path: Path) -> None:
+    """Verify portable client-side .topo.zip export/load and reference-prototype reuse."""
+    sess = _build_synthetic_session(tmp_path)
+    sess.project_name = "vol1_novel"
+    sess.upload_dir = tmp_path / "uploads"
+    app = create_app(session=sess, gt_path=tmp_path / "gt.json")
+    client = TestClient(app)
+
+    # Rename an author before exporting
+    st0 = client.get("/api/state").json()
+    aid0 = st0["authors"][0]["author_id"]
+    client.post("/api/authors/rename", json={"author_id": aid0, "name": "高一主笔"})
+
+    # 1. Export portable project .topo.zip
+    r_exp = client.get("/api/project/export")
+    assert r_exp.status_code == 200
+    assert r_exp.headers["content-type"] == "application/zip"
+    zip_bytes = r_exp.content
+    assert len(zip_bytes) > 500
+
+    # 2. Create blank new project WITHOUT reference zip -> cold start (0 authors, 0 pages)
+    r_blank = client.post("/api/project/new", data={"project_name": "fresh_blank"})
+    assert r_blank.status_code == 200
+    assert r_blank.json()["state"]["project_name"] == "fresh_blank"
+    assert r_blank.json()["state"]["num_authors"] == 0
+    assert r_blank.json()["state"]["pages"] == []
+
+    # 3. Create new project WITH reference zip -> inherits prototypes & nickname, 0 old pages
+    r_ref = client.post(
+        "/api/project/new",
+        data={"project_name": "vol2_novel"},
+        files={"reference_zip": ("vol1_novel.topo.zip", zip_bytes, "application/zip")},
+    )
+    assert r_ref.status_code == 200
+    ref_state = r_ref.json()["state"]
+    assert ref_state["project_name"] == "vol2_novel"
+    assert ref_state["reference_project"] == "vol1_novel"
+    assert ref_state["num_authors"] == 2
+    assert ref_state["pages"] == []
+    assert any(a["name"] == "高一主笔" for a in ref_state["authors"])
+
+    # 4. Load original full project .topo.zip -> restores pages, images, spans & authors
+    r_load = client.post(
+        "/api/project/load",
+        files={"file": ("vol1_novel.topo.zip", zip_bytes, "application/zip")},
+    )
+    assert r_load.status_code == 200
+    loaded_state = r_load.json()["state"]
+    assert loaded_state["project_name"] == "vol1_novel"
+    assert len(loaded_state["pages"]) == 1
+    assert loaded_state["num_authors"] == 2
+    assert client.get("/api/pages/demo_p1/image").status_code == 200
+

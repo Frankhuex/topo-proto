@@ -8,8 +8,10 @@ interactive Web UI holds ~0 MB GPU VRAM while idle.
 from __future__ import annotations
 
 import copy
+import io
 import json
 import time
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -31,6 +33,7 @@ from adapters.handwriting.graph_builder import (
 from adapters.handwriting.schemas import (
     AuthorSpan,
     PageDetectionResult,
+    TextLineBox,
     TextPatchBox,
 )
 from adapters.handwriting.style_model import TrainedStyleEncoder
@@ -107,10 +110,27 @@ class HITLSession:
         self.author_names: dict[int, str] = {}
         self.feedback_log: list[dict[str, Any]] = []
         self._undo_stack: list[dict[str, Any]] = []
+        self.project_name: str = "golden_novel_demo"
+        self.reference_project: str | None = None
+        self._seed_memory_dict: dict[str, Any] | None = None
+        self._seed_author_names: dict[int, str] = {}
         self.encoder_label: str = "uninitialized"
         self.router = self._build_router()
 
-    def _build_router(self) -> SpatioTemporalPrototypeRouter:
+    def _build_router(
+        self,
+        seed_memory: DynamicPrototypeMemory | None = None,
+    ) -> SpatioTemporalPrototypeRouter:
+        if seed_memory is not None:
+            memory = seed_memory
+        elif self._seed_memory_dict is not None:
+            memory = DynamicPrototypeMemory.from_dict(self._seed_memory_dict)
+        else:
+            memory = DynamicPrototypeMemory(
+                ema_decay=0.9,
+                sub_prototype_threshold=0.78,
+                max_prototypes_per_class=4,
+            )
         return SpatioTemporalPrototypeRouter(
             novelty_threshold=self.novelty_threshold,
             min_novel_run=3,
@@ -120,11 +140,7 @@ class HITLSession:
             routing_mode=self.routing_mode,
             switch_penalty=self.switch_penalty,
             min_segment_len=self.min_segment_len,
-            memory=DynamicPrototypeMemory(
-                ema_decay=0.9,
-                sub_prototype_threshold=0.78,
-                max_prototypes_per_class=4,
-            ),
+            memory=memory,
         )
 
     def _extract_features_and_unload(
@@ -304,6 +320,7 @@ class HITLSession:
         if reset_feedback:
             self.feedback_log.clear()
             self._undo_stack.clear()
+            self.author_names = copy.deepcopy(self._seed_author_names)
             for st in self.pages.values():
                 st.manual_overrides.clear()
 
@@ -567,6 +584,8 @@ class HITLSession:
         ]
 
         return {
+            "project_name": self.project_name,
+            "reference_project": self.reference_project,
             "encoder": self.encoder_label,
             "routing_mode": self.routing_mode,
             "params": {
@@ -660,3 +679,264 @@ class HITLSession:
             json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         return {"saved_to": str(out_path), "num_spans": len(spans_data)}
+
+    # ---------------- Client-Side Portable Project (.topo.zip) ----------------
+
+    def export_project_zip(self) -> bytes:
+        """Package full project (memory, pages, cached embeddings, images) into a portable .zip."""
+        pages_meta: list[dict[str, Any]] = []
+        emb_dict: dict[str, np.ndarray] = {}
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for pid in self.page_order:
+                st = self.pages[pid]
+                img_fname = f"{pid}{st.image_path.suffix.lower() or '.png'}"
+                if st.image_path.is_file():
+                    zf.write(st.image_path, arcname=f"images/{img_fname}")
+                emb_dict[pid] = st.embeddings.astype(np.float32)
+
+                pages_meta.append(
+                    {
+                        "page_id": st.page_id,
+                        "image_filename": img_fname,
+                        "image_width": st.image_width,
+                        "image_height": st.image_height,
+                        "det_lines": [
+                            {
+                                "line_idx": ln.line_idx,
+                                "polygon": [[float(x), float(y)] for x, y in ln.polygon],
+                                "bbox": [float(v) for v in ln.bbox],
+                                "text": ln.text,
+                            }
+                            for ln in st.det_result.lines
+                        ],
+                        "patches": [
+                            {
+                                "line_idx": p.line_idx,
+                                "patch_idx": p.patch_idx,
+                                "x_start": float(p.x_start),
+                                "x_end": float(p.x_end),
+                                "line_width": float(p.line_width),
+                                "line_height": float(p.line_height),
+                            }
+                            for p in st.patches
+                        ],
+                        "line_widths": {str(k): float(v) for k, v in st.line_widths.items()},
+                        "labels": [int(v) for v in st.labels.tolist()],
+                        "confidences": [round(float(v), 4) for v in st.confidences.tolist()],
+                        "spans": [
+                            {
+                                "line_idx": sp.line_idx,
+                                "x_start": float(sp.x_start),
+                                "x_end": float(sp.x_end),
+                                "author_id": int(sp.author_id),
+                                "confidence": float(sp.confidence),
+                            }
+                            for sp in st.spans
+                        ],
+                        "manual_overrides": [
+                            {
+                                "line_idx": k[0],
+                                "x_start": k[1],
+                                "x_end": k[2],
+                                "author_id": int(v),
+                            }
+                            for k, v in st.manual_overrides.items()
+                        ],
+                    }
+                )
+
+            project_manifest = {
+                "schema": "topo-proto.project.v1",
+                "project_name": self.project_name,
+                "reference_project": self.reference_project,
+                "exported_at": round(time.time(), 2),
+                "encoder": self.encoder_label,
+                "routing_mode": self.routing_mode,
+                "params": {
+                    "target_height": self.target_height,
+                    "window_width": self.window_width,
+                    "stride": self.stride,
+                    "novelty_threshold": self.novelty_threshold,
+                    "switch_penalty": self.switch_penalty,
+                    "min_segment_len": self.min_segment_len,
+                },
+                "memory": self.router.memory.to_dict(),
+                "seed_memory": self._seed_memory_dict,
+                "seed_author_names": {str(k): v for k, v in self._seed_author_names.items()},
+                "author_names": {str(k): v for k, v in self.author_names.items()},
+                "feedback_log": self.feedback_log,
+                "pages": pages_meta,
+            }
+            zf.writestr(
+                "project.json",
+                json.dumps(project_manifest, ensure_ascii=False, indent=2),
+            )
+
+            emb_buf = io.BytesIO()
+            np.savez_compressed(emb_buf, **emb_dict)
+            zf.writestr("embeddings.npz", emb_buf.getvalue())
+
+        return buf.getvalue()
+
+    def load_project_zip(self, zip_bytes: bytes) -> dict[str, Any]:
+        """Restore a complete project from a client-uploaded `.topo.zip` without re-running GPU."""
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), mode="r") as zf:
+            if "project.json" not in zf.namelist():
+                raise ValueError("Invalid project zip: missing project.json")
+            manifest = json.loads(zf.read("project.json").decode("utf-8"))
+            if manifest.get("schema") != "topo-proto.project.v1":
+                raise ValueError(f"Unsupported project schema: {manifest.get('schema')}")
+
+            emb_npz = None
+            if "embeddings.npz" in zf.namelist():
+                emb_npz = np.load(io.BytesIO(zf.read("embeddings.npz")), allow_pickle=False)
+
+            proj_name = str(manifest.get("project_name") or "imported_project")
+            safe_dir = "".join(c if c.isalnum() or c in "-_" else "_" for c in proj_name) or "project"
+            work_img_dir = self.upload_dir / "projects" / f"{safe_dir}_{int(time.time())}"
+            work_img_dir.mkdir(parents=True, exist_ok=True)
+
+            params = manifest.get("params", {})
+            self.target_height = int(params.get("target_height", self.target_height))
+            self.window_width = int(params.get("window_width", self.window_width))
+            self.stride = int(params.get("stride", self.stride))
+            self.routing_mode = manifest.get("routing_mode", "segment")
+            self.novelty_threshold = float(params.get("novelty_threshold", self.novelty_threshold))
+            self.switch_penalty = float(params.get("switch_penalty", self.switch_penalty))
+            self.min_segment_len = int(params.get("min_segment_len", self.min_segment_len))
+
+            self.project_name = proj_name
+            self.reference_project = manifest.get("reference_project")
+            self.encoder_label = str(manifest.get("encoder", self.encoder_label))
+            self._seed_memory_dict = manifest.get("seed_memory")
+            self._seed_author_names = {
+                int(k): str(v) for k, v in manifest.get("seed_author_names", {}).items()
+            }
+            self.author_names = {
+                int(k): str(v) for k, v in manifest.get("author_names", {}).items()
+            }
+            self.feedback_log = list(manifest.get("feedback_log", []))
+            self._undo_stack.clear()
+
+            restored_mem = DynamicPrototypeMemory.from_dict(manifest["memory"])
+            self.router = self._build_router(seed_memory=restored_mem)
+
+            self.pages.clear()
+            self.page_order.clear()
+
+            for pm in manifest.get("pages", []):
+                pid = str(pm["page_id"])
+                img_fname = str(pm["image_filename"])
+                arc_img = f"images/{img_fname}"
+                img_disk_path = work_img_dir / img_fname
+                if arc_img in zf.namelist():
+                    img_disk_path.write_bytes(zf.read(arc_img))
+
+                det_lines = [
+                    TextLineBox(
+                        page_id=pid,
+                        line_idx=int(ln["line_idx"]),
+                        polygon=[(float(p[0]), float(p[1])) for p in ln["polygon"]],
+                        bbox=tuple(float(v) for v in ln["bbox"]),  # type: ignore[arg-type]
+                        text=ln.get("text"),
+                    )
+                    for ln in pm.get("det_lines", [])
+                ]
+                det_res = PageDetectionResult(
+                    page_id=pid,
+                    image_width=int(pm["image_width"]),
+                    image_height=int(pm["image_height"]),
+                    lines=det_lines,
+                )
+                patches = [
+                    TextPatchBox(
+                        page_id=pid,
+                        line_idx=int(p["line_idx"]),
+                        patch_idx=int(p["patch_idx"]),
+                        x_start=float(p["x_start"]),
+                        x_end=float(p["x_end"]),
+                        line_width=float(p["line_width"]),
+                        line_height=float(p.get("line_height", 64.0)),
+                    )
+                    for p in pm.get("patches", [])
+                ]
+                embs = (
+                    np.asarray(emb_npz[pid], dtype=np.float32)
+                    if emb_npz is not None and pid in emb_npz.files
+                    else np.zeros((0, 0), dtype=np.float32)
+                )
+                spans = [
+                    AuthorSpan(
+                        page_id=pid,
+                        line_idx=int(sp["line_idx"]),
+                        x_start=float(sp["x_start"]),
+                        x_end=float(sp["x_end"]),
+                        author_id=int(sp["author_id"]),
+                        confidence=float(sp["confidence"]),
+                    )
+                    for sp in pm.get("spans", [])
+                ]
+                overrides = {
+                    (int(ov["line_idx"]), float(ov["x_start"]), float(ov["x_end"])): int(
+                        ov["author_id"]
+                    )
+                    for ov in pm.get("manual_overrides", [])
+                }
+
+                self.pages[pid] = PageState(
+                    page_id=pid,
+                    image_path=img_disk_path,
+                    image_width=det_res.image_width,
+                    image_height=det_res.image_height,
+                    det_result=det_res,
+                    patches=patches,
+                    embeddings=embs,
+                    line_widths={int(k): float(v) for k, v in pm.get("line_widths", {}).items()},
+                    labels=np.asarray(pm.get("labels", []), dtype=np.int64),
+                    confidences=np.asarray(pm.get("confidences", []), dtype=np.float32),
+                    spans=spans,
+                    manual_overrides=overrides,
+                )
+                self.page_order.append(pid)
+
+        return self.serialize_state()
+
+    def new_project(
+        self,
+        project_name: str,
+        reference_zip_bytes: bytes | None = None,
+    ) -> dict[str, Any]:
+        """Create a fresh annotation project, optionally seeding prototypes from a reference .zip."""
+        clean_name = project_name.strip() or f"project_{int(time.time())}"
+        self.project_name = clean_name
+        self.pages.clear()
+        self.page_order.clear()
+        self.feedback_log.clear()
+        self._undo_stack.clear()
+
+        if reference_zip_bytes:
+            with zipfile.ZipFile(io.BytesIO(reference_zip_bytes), mode="r") as zf:
+                if "project.json" not in zf.namelist():
+                    raise ValueError("Invalid reference project zip: missing project.json")
+                ref = json.loads(zf.read("project.json").decode("utf-8"))
+                if ref.get("schema") != "topo-proto.project.v1":
+                    raise ValueError(f"Unsupported reference schema: {ref.get('schema')}")
+                self.reference_project = str(ref.get("project_name") or "reference")
+                self._seed_memory_dict = ref["memory"]
+                self._seed_author_names = {
+                    int(k): str(v) for k, v in ref.get("author_names", {}).items()
+                }
+                self.author_names = copy.deepcopy(self._seed_author_names)
+                self.router = self._build_router(
+                    seed_memory=DynamicPrototypeMemory.from_dict(ref["memory"])
+                )
+        else:
+            self.reference_project = None
+            self._seed_memory_dict = None
+            self._seed_author_names = {}
+            self.author_names = {}
+            self.router = self._build_router()
+
+        return self.serialize_state()

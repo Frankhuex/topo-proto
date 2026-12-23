@@ -10,8 +10,8 @@ import argparse
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from app.config import load_app_config
@@ -188,6 +188,60 @@ def create_app(
     def export_ground_truth() -> dict[str, Any]:
         sess: HITLSession = app.state.session
         return sess.save_ground_truth(app.state.gt_path)
+
+    @app.get("/api/project/export")
+    def export_project() -> Response:
+        sess: HITLSession = app.state.session
+        data = sess.export_project_zip()
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in sess.project_name) or "topo_proto"
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="{safe}.topo.zip"'
+            },
+        )
+
+    @app.post("/api/project/load")
+    async def load_project(file: UploadFile = File(...)) -> dict[str, Any]:
+        sess: HITLSession = app.state.session
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Empty project zip")
+        try:
+            state = sess.load_project_zip(raw)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        first_page = sess.serialize_page(sess.page_order[0]) if sess.page_order else None
+        return {"state": state, "page": first_page}
+
+    @app.post("/api/project/new")
+    async def new_project(
+        project_name: str = Form(default="untitled_project"),
+        reference_zip: UploadFile | None = File(default=None),
+        files: list[UploadFile] = File(default=[]),
+    ) -> dict[str, Any]:
+        sess: HITLSession = app.state.session
+        ref_bytes: bytes | None = None
+        if reference_zip is not None and reference_zip.filename:
+            ref_bytes = await reference_zip.read()
+            if not ref_bytes:
+                ref_bytes = None
+        try:
+            sess.new_project(project_name=project_name, reference_zip_bytes=ref_bytes)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        for f in files:
+            if not f.filename:
+                continue
+            raw = await f.read()
+            if raw:
+                sess.add_uploaded_page(f.filename, raw)
+
+        state = sess.serialize_state()
+        first_page = sess.serialize_page(sess.page_order[0]) if sess.page_order else None
+        return {"state": state, "page": first_page}
 
     return app
 

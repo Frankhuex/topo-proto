@@ -61,22 +61,35 @@
     .log-list { font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
     .log-item { background: #f8fafc; border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; }
     .toast { position: fixed; bottom: 18px; right: 20px; background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 700; display: none; z-index: 99; box-shadow: 0 8px 24px rgba(0,0,0,0.28); }
+    .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,0.65); display: none; align-items: center; justify-content: center; z-index: 90; padding: 16px; }
+    .modal-bg.open { display: flex; }
+    .modal-card { background: #fff; border-radius: 16px; padding: 22px 24px; width: 100%; max-width: 480px; box-shadow: 0 20px 50px rgba(15,23,42,0.35); display: flex; flex-direction: column; gap: 12px; }
+    .modal-card h2 { margin: 0; font-size: 17px; }
+    .field-lbl { font-size: 12.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px; }
+    .field-hint { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
   </style>
 </head>
 <body>
   <div class="topbar">
     <div class="brand">
-      ✍️ TopoProto · HITL 人机协同标注工作台
+      ✍️ TopoProto · HITL 工作台
+      <span class="badge" id="projBadge">📁 ...</span>
       <span class="badge" id="encBadge">加载中...</span>
       <span class="badge ok" id="clicksBadge">HITL 点击: 0 次</span>
     </div>
     <div class="top-actions">
-      <a class="btn btn-dark" href="/step4a">← 返回 32000 教学与展厅</a>
+      <a class="btn btn-dark" href="/step4a">← 32000 展厅</a>
+      <button class="btn btn-primary" id="btnNewProj">✨ 新建项目</button>
+      <label class="btn" style="cursor:pointer;">
+        📂 加载项目 .zip
+        <input type="file" id="zipLoadInput" accept=".zip" style="display:none;" />
+      </label>
+      <button class="btn" id="btnExportZip">📦 导出项目 .zip</button>
       <button class="btn" id="btnUndo" disabled title="快捷键 Ctrl+Z / Cmd+Z">↩️ 撤销上一步</button>
-      <button class="btn btn-ok" id="btnSaveGt">🎯 保存为评测真值 (GT)</button>
-      <button class="btn btn-primary" id="btnExportMllm">🤖 导出 MLLM JSON</button>
-      <label style="font-size:12px;color:#cbd5e1;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
-        <input type="checkbox" id="chkOcr" /> 含 OCR 文本
+      <button class="btn btn-ok" id="btnSaveGt">🎯 保存真值</button>
+      <button class="btn btn-dark" id="btnExportMllm">🤖 导出 MLLM</button>
+      <label style="font-size:11.5px;color:#cbd5e1;display:inline-flex;align-items:center;gap:3px;cursor:pointer;">
+        <input type="checkbox" id="chkOcr" /> OCR
       </label>
     </div>
   </div>
@@ -156,6 +169,29 @@
     </div>
   </div>
 
+  <div class="modal-bg" id="newProjModal">
+    <div class="modal-card">
+      <h2>✨ 新建标注项目工程</h2>
+      <div>
+        <label class="field-lbl">项目名称</label>
+        <input type="text" id="npName" value="my_novel_vol2" style="width:100%;padding:8px 10px;" />
+      </div>
+      <div>
+        <label class="field-lbl">🔗 参考项目 .zip（可选 · 复用老作者原型与昵称）</label>
+        <input type="file" id="npRefZip" accept=".zip" style="width:100%;font-size:12.5px;" />
+        <div class="field-hint">• <b>上传参考 .zip</b>：继承它的动态多原型花名册和昵称，新书页自动认出老作者；<br/>• <b>留空不上传</b>：从 0 冷启动，对新项目完全重新聚类。</div>
+      </div>
+      <div>
+        <label class="field-lbl">📄 初始扫描页图片（可选 · 支持多选，也可创建后再逐页上传）</label>
+        <input type="file" id="npImages" accept="image/*" multiple style="width:100%;font-size:12.5px;" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+        <button class="btn" id="npCancel">取消</button>
+        <button class="btn btn-primary" id="npSubmit">🚀 创建项目</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
@@ -203,6 +239,8 @@
     }
 
     function renderSidebar() {
+      const refTag = appState.reference_project ? ` (🔗复用:${appState.reference_project})` : "";
+      document.getElementById("projBadge").textContent = `📁 ${appState.project_name}${refTag}`;
       document.getElementById("encBadge").textContent = `${appState.encoder} · ${appState.routing_mode}`;
       document.getElementById("clicksBadge").textContent = `HITL 点击: ${appState.hitl_clicks} 次`;
       const btnUndo = document.getElementById("btnUndo");
@@ -308,10 +346,16 @@
     }
 
     function renderCanvas() {
-      if (!currentPage) return;
       const img = document.getElementById("pageImg");
       const svg = document.getElementById("spanSvg");
-      img.src = `./api/pages/${encodeURIComponent(currentPage.page_id)}/image`;
+      if (!currentPage) {
+        img.removeAttribute("src");
+        img.style.display = "none";
+        svg.innerHTML = "";
+        return;
+      }
+      img.style.display = "block";
+      img.src = `./api/pages/${encodeURIComponent(currentPage.page_id)}/image?t=${Date.now()}`;
       svg.setAttribute("viewBox", `0 0 ${currentPage.image_width} ${currentPage.image_height}`);
       svg.innerHTML = "";
 
@@ -343,7 +387,14 @@
 
     function renderActionRibbon() {
       const bar = document.getElementById("actionRibbon");
-      if (!currentPage || selectedSpanIdx === null || !currentPage.spans[selectedSpanIdx]) {
+      if (!currentPage) {
+        const refHint = appState?.reference_project
+          ? `已从参考项目「<b>${appState.reference_project}</b>」导入 <b>${appState.num_authors}</b> 位作者原型！`
+          : "当前为空白冷启动项目（0 原型）。";
+        bar.innerHTML = `<span>✨ 项目「<b>${appState?.project_name || ""}</b>」已就绪：${refHint} 请点击左侧 <b>「📤 上传新页」</b> 开始标注！</span>`;
+        return;
+      }
+      if (selectedSpanIdx === null || !currentPage.spans[selectedSpanIdx]) {
         bar.innerHTML = `<span>👆 <b>点击扫描图上的任意彩色文字框</b>，即可 1 键修改它的作者归属并实时反哺 <code>core/</code> 动态多原型记忆库！</span>`;
         return;
       }
@@ -477,6 +528,67 @@
         doUndo();
       }
     });
+
+    // ---- Client-side Project (.topo.zip) Management ----
+    document.getElementById("btnExportZip").onclick = () => {
+      showToast(`📦 正在打包项目「${appState.project_name}.topo.zip」...`);
+      window.location.href = "./api/project/export";
+    };
+
+    document.getElementById("zipLoadInput").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      showToast(`📂 正在加载项目 ${f.name}...`);
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const res = await api("api/project/load", { method: "POST", body: fd });
+        appState = res.state;
+        currentPage = res.page;
+        selectedSpanIdx = null;
+        renderSidebar();
+        renderCanvas();
+        renderActionRibbon();
+        showToast(`✅ 已加载项目「${appState.project_name}」（${appState.pages.length} 页 · ${appState.num_authors} 位作者）`);
+      } catch (err) {
+        showToast(`❌ 加载失败：${err.message}`);
+      }
+      e.target.value = "";
+    });
+
+    const npModal = document.getElementById("newProjModal");
+    document.getElementById("btnNewProj").onclick = () => npModal.classList.add("open");
+    document.getElementById("npCancel").onclick = () => npModal.classList.remove("open");
+    document.getElementById("npSubmit").onclick = async () => {
+      const name = document.getElementById("npName").value.trim() || "untitled_project";
+      const refFile = document.getElementById("npRefZip").files[0];
+      const imgFiles = document.getElementById("npImages").files;
+      const fd = new FormData();
+      fd.append("project_name", name);
+      if (refFile) fd.append("reference_zip", refFile);
+      for (const f of imgFiles) fd.append("files", f);
+
+      npModal.classList.remove("open");
+      showToast(imgFiles.length > 0 ? `⏳ 正在创建项目「${name}」并处理 ${imgFiles.length} 张扫描图...` : `✨ 正在创建项目「${name}」...`);
+      try {
+        const res = await api("api/project/new", { method: "POST", body: fd });
+        appState = res.state;
+        currentPage = res.page;
+        selectedSpanIdx = null;
+        renderSidebar();
+        renderCanvas();
+        renderActionRibbon();
+        document.getElementById("npRefZip").value = "";
+        document.getElementById("npImages").value = "";
+        showToast(
+          appState.reference_project
+            ? `✅ 项目「${appState.project_name}」已创建，成功复用 ${appState.num_authors} 位参考原型！`
+            : `✅ 空白项目「${appState.project_name}」已创建（冷启动模式）！`
+        );
+      } catch (err) {
+        showToast(`❌ 创建失败：${err.message}`);
+      }
+    };
 
     loadInitial();
   </script>
