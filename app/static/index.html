@@ -72,6 +72,7 @@
     </div>
     <div class="top-actions">
       <a class="btn btn-dark" href="/step4a">← 返回 32000 教学与展厅</a>
+      <button class="btn" id="btnUndo" disabled title="快捷键 Ctrl+Z / Cmd+Z">↩️ 撤销上一步</button>
       <button class="btn btn-ok" id="btnSaveGt">🎯 保存为评测真值 (GT)</button>
       <button class="btn btn-primary" id="btnExportMllm">🤖 导出 MLLM JSON</button>
       <label style="font-size:12px;color:#cbd5e1;display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
@@ -204,6 +205,9 @@
     function renderSidebar() {
       document.getElementById("encBadge").textContent = `${appState.encoder} · ${appState.routing_mode}`;
       document.getElementById("clicksBadge").textContent = `HITL 点击: ${appState.hitl_clicks} 次`;
+      const btnUndo = document.getElementById("btnUndo");
+      btnUndo.disabled = !appState.can_undo;
+      btnUndo.textContent = appState.can_undo ? `↩️ 撤销上一步 (${appState.undo_depth})` : "↩️ 撤销上一步";
       document.getElementById("pageCount").textContent = appState.pages.length;
       document.getElementById("authorCount").textContent = `${appState.num_authors} 位`;
 
@@ -454,6 +458,25 @@
       const res = await api("api/export/ground_truth", { method: "POST" });
       showToast(`🎯 已保存 ${res.num_spans} 条评测真值到 ${res.saved_to}！`);
     };
+
+    async function doUndo() {
+      if (!appState || !appState.can_undo) return;
+      const res = await api("api/feedback/undo", { method: "POST" });
+      appState = res.state;
+      if (currentPage) currentPage = await api(`api/pages/${encodeURIComponent(currentPage.page_id)}`);
+      selectedSpanIdx = null;
+      renderSidebar();
+      renderCanvas();
+      renderActionRibbon();
+      showToast("↩️ 已撤销上一步合并/改标操作！");
+    }
+    document.getElementById("btnUndo").onclick = doUndo;
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && document.activeElement.tagName !== "INPUT") {
+        e.preventDefault();
+        doUndo();
+      }
+    });
 
     loadInitial();
   </script>

@@ -140,6 +140,12 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"result": res, "state": sess.serialize_state()}
 
+    @app.post("/api/feedback/undo")
+    def undo_feedback() -> dict[str, Any]:
+        sess: HITLSession = app.state.session
+        res = sess.undo_last_action()
+        return {"result": res, "state": sess.serialize_state()}
+
     @app.post("/api/feedback/reassign")
     def reassign_span(req: ReassignRequest) -> dict[str, Any]:
         sess: HITLSession = app.state.session

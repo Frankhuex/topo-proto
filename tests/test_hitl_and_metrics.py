@@ -139,7 +139,7 @@ def test_hitl_fastapi_workflow_merge_reassign_and_export(tmp_path: Path) -> None
     assert r_reas.status_code == 200
     assert r_reas.json()["state"]["hitl_clicks"] == 1
 
-    # Merge a1 into a0
+    # Merge a1 into a0, then Undo to verify mistaken merge recovery
     r_merge = client.post(
         "/api/feedback/merge",
         json={"source_id": a1_id, "target_id": a0_id},
@@ -147,6 +147,16 @@ def test_hitl_fastapi_workflow_merge_reassign_and_export(tmp_path: Path) -> None
     assert r_merge.status_code == 200
     assert r_merge.json()["state"]["num_authors"] == 1
     assert r_merge.json()["state"]["hitl_clicks"] == 2
+    assert r_merge.json()["state"]["can_undo"] is True
+
+    r_undo = client.post("/api/feedback/undo")
+    assert r_undo.status_code == 200
+    assert r_undo.json()["result"]["undone"] is True
+    assert r_undo.json()["state"]["num_authors"] == 2
+    assert r_undo.json()["state"]["hitl_clicks"] == 1
+
+    # Re-apply merge so export verifies merged state
+    client.post("/api/feedback/merge", json={"source_id": a1_id, "target_id": a0_id})
 
     # Export MLLM JSON & Ground Truth JSON
     mllm = client.get("/api/export/mllm?ocr=0").json()

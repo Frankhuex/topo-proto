@@ -7,6 +7,7 @@ interactive Web UI holds ~0 MB GPU VRAM while idle.
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 from dataclasses import dataclass, field
@@ -105,6 +106,7 @@ class HITLSession:
         self.page_order: list[str] = []
         self.author_names: dict[int, str] = {}
         self.feedback_log: list[dict[str, Any]] = []
+        self._undo_stack: list[dict[str, Any]] = []
         self.encoder_label: str = "uninitialized"
         self.router = self._build_router()
 
@@ -301,18 +303,57 @@ class HITLSession:
         self.router = self._build_router()
         if reset_feedback:
             self.feedback_log.clear()
+            self._undo_stack.clear()
             for st in self.pages.values():
                 st.manual_overrides.clear()
 
         for pid in self.page_order:
             self._route_single_page(self.pages[pid], update_memory=True)
 
-    # ---------------- HITL Operations ----------------
+    # ---------------- HITL Operations & Undo ----------------
+
+    def _push_undo_snapshot(self) -> None:
+        """Save lightweight deep copy of memory + per-page labels/spans before a HITL edit."""
+        snap = {
+            "memory": copy.deepcopy(self.router.memory),
+            "author_names": copy.deepcopy(self.author_names),
+            "feedback_log": copy.deepcopy(self.feedback_log),
+            "pages": {
+                pid: {
+                    "labels": st.labels.copy(),
+                    "confidences": st.confidences.copy(),
+                    "spans": copy.deepcopy(st.spans),
+                    "manual_overrides": copy.deepcopy(st.manual_overrides),
+                }
+                for pid, st in self.pages.items()
+            },
+        }
+        self._undo_stack.append(snap)
+        if len(self._undo_stack) > 30:
+            self._undo_stack.pop(0)
+
+    def undo_last_action(self) -> dict[str, Any]:
+        """Restore state prior to the most recent HITL merge/reassign operation."""
+        if not self._undo_stack:
+            return {"undone": False, "remaining": 0}
+        snap = self._undo_stack.pop()
+        self.router.memory = snap["memory"]
+        self.author_names = snap["author_names"]
+        self.feedback_log = snap["feedback_log"]
+        for pid, p_snap in snap["pages"].items():
+            if pid in self.pages:
+                st = self.pages[pid]
+                st.labels = p_snap["labels"]
+                st.confidences = p_snap["confidences"]
+                st.spans = p_snap["spans"]
+                st.manual_overrides = p_snap["manual_overrides"]
+        return {"undone": True, "remaining": len(self._undo_stack)}
 
     def merge_authors(self, source_id: int, target_id: int) -> dict[str, Any]:
         """HITL: Merge `source_id` into `target_id` across memory and all loaded pages."""
         if source_id == target_id:
             return {"changed": False}
+        self._push_undo_snapshot()
         self.router.apply_feedback(
             FeedbackEvent(
                 action="merge",
@@ -355,6 +396,7 @@ class HITLSession:
         st = self.pages[page_id]
         if not (0 <= span_idx < len(st.spans)):
             raise IndexError(f"span_idx {span_idx} out of range")
+        self._push_undo_snapshot()
 
         sp = st.spans[span_idx]
         old_author = sp.author_id
@@ -534,6 +576,8 @@ class HITLSession:
             },
             "num_authors": self.router.memory.num_classes,
             "hitl_clicks": len(self.feedback_log),
+            "can_undo": len(self._undo_stack) > 0,
+            "undo_depth": len(self._undo_stack),
             "authors": authors,
             "pages": pages_summary,
             "feedback_log": self.feedback_log[-20:],
