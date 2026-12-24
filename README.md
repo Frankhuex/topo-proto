@@ -25,7 +25,11 @@ topo-proto/
 │   │   └── visualizer.py         # Line-numbered detection previews & inverse-mapped AuthorSpan overlays
 │   └── embodied_vla/             # Cross-modal generalization validation (20% thesis elevation, zero edits to core/)
 │       └── sequence_adapter.py   # 1D temporal feature stream (T, D) -> TokenBatch
-├── app/                          # HITL Web UI configuration (loopback-only 127.0.0.1:18600)
+├── app/                          # Step 4b: HITL Interactive Web Annotation Studio (127.0.0.1:18600)
+│   ├── config.py                 # Loopback-only host/port guard (127.0.0.1:18600)
+│   ├── session.py                # Multi-page HITL session, idle GPU VRAM unload, MLLM & GT export
+│   ├── server.py                 # FastAPI backend API
+│   └── static/index.html         # Interactive clickable SVG polygon annotation UI
 ├── utils/
 │   └── resource_guard.py         # Shared-server VRAM cap (0.75), OMP=4, auto bf16 (A4000) / fp16 (V100)
 ├── scripts/                      # Runnable Python & Shell entrypoints (see Quickstart below)
@@ -65,6 +69,19 @@ bash scripts/03_run_baseline1.sh
 Swaps in the trained `checkpoints/convnext_tiny_arcface_best.pt` on the exact same `core/` pipeline and writes outputs to `outputs/step4a/`:
 ```bash
 bash scripts/04_run_step4a_inference.sh
+```
+
+### 5. Launch Interactive HITL Web Annotation UI (`scripts/05_launch_hitl_ui.sh`)
+Starts the FastAPI HITL studio strictly on `127.0.0.1:18600` (unloads GPU VRAM when idle; supports clicking any span to reassign, merging authors, uploading new pages, exporting MLLM `[Author_ID, BBox, Text]` JSON, and saving Ground Truth):
+```bash
+uv sync --extra dev --extra handwriting --extra ui
+bash scripts/05_launch_hitl_ui.sh
+```
+
+### 6. Run Quantitative 3-Way Thesis Ablation (`scripts/06_run_ablation_eval.sh`)
+Computes ARI, NMI, Hungarian Accuracy, DiR, and Author-Count $K$ Error across Baseline 1, Step 4a-v1, and Step 4a-v2 using `data/golden_novel/ground_truth.json`:
+```bash
+bash scripts/06_run_ablation_eval.sh
 ```
 
 ---

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from core.types import Prototype
@@ -191,3 +193,49 @@ class DynamicPrototypeMemory:
             arr = arr[None, :]
         for vec in arr:
             self.update_class(target_class_id, vec)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the full multi-prototype memory bank to a JSON-safe dict."""
+        return {
+            "ema_decay": self.ema_decay,
+            "sub_prototype_threshold": self.sub_prototype_threshold,
+            "max_prototypes_per_class": self.max_prototypes_per_class,
+            "next_class_id": self._next_class_id,
+            "next_proto_seq": self._next_proto_seq,
+            "classes": {
+                str(cid): [
+                    {
+                        "prototype_id": p.prototype_id,
+                        "class_id": p.class_id,
+                        "vector": [float(v) for v in p.vector.tolist()],
+                        "count": int(p.count),
+                    }
+                    for p in self._prototypes[cid]
+                ]
+                for cid in self.class_ids
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DynamicPrototypeMemory:
+        """Reconstruct a DynamicPrototypeMemory from a serialized dict."""
+        mem = cls(
+            ema_decay=float(data.get("ema_decay", 0.9)),
+            sub_prototype_threshold=float(data.get("sub_prototype_threshold", 0.72)),
+            max_prototypes_per_class=int(data.get("max_prototypes_per_class", 4)),
+        )
+        mem._next_class_id = int(data.get("next_class_id", 0))
+        mem._next_proto_seq = int(data.get("next_proto_seq", 0))
+        for cid_str, plist in data.get("classes", {}).items():
+            cid = int(cid_str)
+            mem._prototypes[cid] = [
+                Prototype(
+                    prototype_id=str(item["prototype_id"]),
+                    class_id=int(item["class_id"]),
+                    vector=l2_normalize(np.asarray(item["vector"], dtype=np.float32)),
+                    count=int(item.get("count", 1)),
+                )
+                for item in plist
+            ]
+            mem._next_class_id = max(mem._next_class_id, cid + 1)
+        return mem
