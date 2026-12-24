@@ -8,13 +8,19 @@ interactive Web UI holds ~0 MB GPU VRAM while idle.
 from __future__ import annotations
 
 import copy
+import hashlib
+import re
+from functools import cached_property
 import io
 import json
 import time
 import zipfile
+from uuid import uuid4
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+
+from app import manuscript
 
 import cv2
 import numpy as np
@@ -73,8 +79,21 @@ class PageState:
     labels: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.int64))
     confidences: np.ndarray = field(default_factory=lambda: np.zeros((0,), dtype=np.float32))
     spans: list[AuthorSpan] = field(default_factory=list)
+    display_name: str = ""
+    routing_params: dict[str, Any] = field(default_factory=dict)
+
+    edited_lines: set[int] = field(default_factory=set)
     # Manual human overrides: (line_idx, round(x_start, 1), round(x_end, 1)) -> author_id
     manual_overrides: dict[tuple[int, float, float], int] = field(default_factory=dict)
+
+    @cached_property
+    def image_version(self) -> str:
+        # Images are immutable for the lifetime of a PageState.
+        if not self.image_path.is_file():
+            return ""
+        with self.image_path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
 
 
 class HITLSession:
@@ -108,6 +127,8 @@ class HITLSession:
         self.pages: dict[str, PageState] = {}
         self.page_order: list[str] = []
         self.author_names: dict[int, str] = {}
+        self.transcript = {}
+        self.book_title = self.book_id = ""
         self.feedback_log: list[dict[str, Any]] = []
         self._undo_stack: list[dict[str, Any]] = []
         self.project_name: str = "golden_novel_demo"
@@ -219,6 +240,8 @@ class HITLSession:
 
         self.pages.clear()
         self.page_order.clear()
+        self.transcript.clear()
+        self.book_title = self.book_id = ""
         self.author_names.clear()
         self.feedback_log.clear()
 
@@ -243,8 +266,16 @@ class HITLSession:
     def add_uploaded_page(self, filename: str, image_bytes: bytes) -> str:
         """Ingest a newly uploaded scanned page into the live prototype memory."""
         self.upload_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(filename).name.replace(" ", "_")
-        out_path = self.upload_dir / safe_name
+        if Path(filename).suffix.lower() not in IMAGE_EXTS:
+            raise ValueError("不支持的图片格式")
+        base = Path(filename).stem.strip() or "图片"
+        name = base
+        names = {page.display_name or pid for pid, page in self.pages.items()}
+        n = 1
+        while name in names:
+            n += 1
+            name = f"{base} ({n})"
+        out_path = self.upload_dir / f"scan_{uuid4().hex}{Path(filename).suffix.lower()}"
         out_path.write_bytes(image_bytes)
 
         detector = OfflineLineDetector()
@@ -257,6 +288,7 @@ class HITLSession:
         state = PageState(
             page_id=pid,
             image_path=out_path,
+            display_name=name,
             image_width=det_res.image_width,
             image_height=det_res.image_height,
             det_result=det_res,
@@ -271,7 +303,10 @@ class HITLSession:
         self._route_single_page(state, update_memory=True)
         return pid
 
-    def _route_single_page(self, state: PageState, update_memory: bool = True) -> None:
+    def _route_single_page(
+        self, state: PageState, update_memory: bool = True,
+        router: SpatioTemporalPrototypeRouter | None = None,
+    ) -> None:
         if not state.patches:
             state.labels = np.zeros((0,), dtype=np.int64)
             state.confidences = np.zeros((0,), dtype=np.float32)
@@ -279,10 +314,20 @@ class HITLSession:
             return
 
         edges, weights = build_reading_order_graph(state.patches)
-        res = self.router.route(
+        if router is None:
+            router = copy.copy(self.router)
+            for key, value in state.routing_params.items():
+                setattr(router, key, value)
+        res = router.route(
             TokenBatch(state.embeddings, edges, weights),
             update_memory=update_memory,
         )
+        locked_lines = state.edited_lines | {key[0] for key in state.manual_overrides}
+        locked = [copy.copy(sp) for sp in state.spans if sp.line_idx in locked_lines]
+        if locked and len(state.labels) == len(state.patches):
+            mask = np.array([p.line_idx in locked_lines for p in state.patches])
+            res.labels[mask] = state.labels[mask]
+            res.confidences[mask] = state.confidences[mask]
         state.labels = res.labels
         state.confidences = res.confidences
         state.spans = aggregate_overlapping_patches(
@@ -297,6 +342,54 @@ class HITLSession:
             if key in state.manual_overrides:
                 sp.author_id = state.manual_overrides[key]
                 sp.confidence = 1.0
+
+        if locked:
+            state.spans = sorted(
+                locked + [sp for sp in state.spans if sp.line_idx not in locked_lines],
+                key=lambda sp: (sp.line_idx, sp.x_start),
+            )
+
+    def reroute_pages(
+        self, page_id: str, scope: str, preserve: bool, routing_mode: str,
+        novelty_threshold: float, switch_penalty: float, min_segment_len: int,
+    ) -> None:
+        """Stage updates against private memory, then commit as one undoable operation."""
+        start = self.page_order.index(page_id)
+        targets = {"page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
+        params = dict(routing_mode=routing_mode, novelty_threshold=novelty_threshold,
+                      switch_penalty=switch_penalty, min_segment_len=min_segment_len)
+        trial = self._build_router(seed_memory=copy.deepcopy(self.router.memory))
+        for key, value in params.items():
+            setattr(trial, key, value)
+        pending = {}
+        for pid in targets:
+            st = copy.copy(self.pages[pid])
+            st.routing_params = params.copy()
+            if not preserve:
+                st.edited_lines = set()
+                st.manual_overrides = {}
+            self._route_single_page(st, router=trial)
+            pending[pid] = st
+
+        # Do not count an existing writer's samples again on each rerun. Publish
+        # only new identities still visible after restoring manually edited lines.
+        existing = set(self.router.memory.class_ids)
+        used = {sp.author_id for st in pending.values() for sp in st.spans}
+        novel = sorted((used - existing) & set(trial.memory.class_ids))
+        if novel:
+            memory = copy.deepcopy(self.router.memory)
+            mapping = {}
+            for cid in novel:
+                vectors = [p.vector for p in trial.memory.get_prototypes(cid)]
+                mapping[cid] = memory.create_class(np.stack(vectors))
+            for st in pending.values():
+                for sp in st.spans:
+                    sp.author_id = mapping.get(sp.author_id, sp.author_id)
+                st.labels = np.asarray([mapping.get(int(cid), cid) for cid in st.labels], dtype=np.int64)
+        self._push_undo_snapshot()
+        if novel:
+            self.router.memory = memory
+        self.pages.update(pending)
 
     def reroute_all(
         self,
@@ -323,6 +416,8 @@ class HITLSession:
             self.author_names = copy.deepcopy(self._seed_author_names)
             for st in self.pages.values():
                 st.manual_overrides.clear()
+                st.edited_lines.clear()
+                st.routing_params.clear()
 
         for pid in self.page_order:
             self._route_single_page(self.pages[pid], update_memory=True)
@@ -335,8 +430,13 @@ class HITLSession:
             "memory": copy.deepcopy(self.router.memory),
             "author_names": copy.deepcopy(self.author_names),
             "feedback_log": copy.deepcopy(self.feedback_log),
+            "transcript": self.transcript.copy(),
+            "book": (self.book_id, self.book_title),
             "pages": {
                 pid: {
+                    "display_name": st.display_name,
+                    "routing_params": st.routing_params.copy(),
+                    "edited_lines": st.edited_lines.copy(),
                     "labels": st.labels.copy(),
                     "confidences": st.confidences.copy(),
                     "spans": copy.deepcopy(st.spans),
@@ -357,9 +457,14 @@ class HITLSession:
         self.router.memory = snap["memory"]
         self.author_names = snap["author_names"]
         self.feedback_log = snap["feedback_log"]
+        self.transcript = snap["transcript"]
+        self.book_id, self.book_title = snap["book"]
         for pid, p_snap in snap["pages"].items():
             if pid in self.pages:
                 st = self.pages[pid]
+                st.display_name = p_snap["display_name"]
+                st.routing_params = p_snap["routing_params"]
+                st.edited_lines = p_snap["edited_lines"]
                 st.labels = p_snap["labels"]
                 st.confidences = p_snap["confidences"]
                 st.spans = p_snap["spans"]
@@ -476,7 +581,85 @@ class HITLSession:
         self.feedback_log.append(entry)
         return {"changed": True, "event": entry, "new_author": dest_id}
 
+    def rename_page(self, page_id: str, name: str) -> None:
+        page = self.pages[page_id]
+        clean = name.strip()
+        if not clean or len(clean) > 120 or any(c in '/\\:*?"<>|' or ord(c) < 32 for c in clean):
+            raise ValueError("请输入 1 至 120 个字符，不含路径符号或控制字符")
+        if any((p.display_name or pid) == clean for pid, p in self.pages.items() if pid != page_id):
+            raise ValueError("已有同名图片，请换一个名称")
+        if clean != (page.display_name or page_id):
+            self._push_undo_snapshot()
+            page.display_name = clean
+
+    def edit_boundary(
+        self, page_id: str, span_idx: int, action: str, x: float | None = None,
+        keep: str = "left", target_author_id: int | None = None, create_new: bool = False,
+    ) -> None:
+        """Edit one rectified line. Only a new author requires seeding a prototype."""
+        page = self.pages[page_id]
+        spans = page.spans
+        if not 0 <= span_idx < len(spans):
+            raise ValueError("选区已失效，请重新选择")
+        left = spans[span_idx]
+        line = left.line_idx
+        if action == "split":
+            if not create_new and (
+                target_author_id not in self.router.memory.class_ids or target_author_id == left.author_id
+            ):
+                raise ValueError("请为右段选择另一位作者")
+            end = left.x_end
+            right = copy.copy(left)
+            if target_author_id is not None:
+                right.author_id = target_author_id
+        elif action in ("move", "merge"):
+            right = next((sp for sp in spans if sp.line_idx == line
+                          and abs(sp.x_start - left.x_end) < 0.01), None)
+            if right is None or keep not in ("left", "right"):
+                raise ValueError("需要同一行内相邻的两个区域")
+            end = right.x_end
+        else:
+            raise ValueError("未知编辑操作")
+        if action != "merge":
+            if x is None or not left.x_start + 1 <= x <= end - 1:
+                raise ValueError("分界线两侧至少保留一个像素")
+            x = round(x, 1)
+        seed = None
+        if action == "split" and create_new:
+            # Prefer windows centered inside the new span, even for short segments.
+            candidates = [
+                (min(p.x_end, end) - max(p.x_start, x), i)
+                for i, p in enumerate(page.patches) if p.line_idx == line
+            ]
+            indices = [i for overlap, i in candidates if overlap > 0
+                       and x <= (page.patches[i].x_start + page.patches[i].x_end) / 2 <= end]
+            if not indices:
+                overlap, idx = max(candidates, default=(0, -1))
+                if overlap <= 0:
+                    raise ValueError("右段没有可用的笔迹特征")
+                indices = [idx]
+            seed = robust_segment_embedding(page.embeddings[indices], keep_ratio=0.75)
+        self._push_undo_snapshot()
+        if action == "split":
+            if seed is not None:
+                right.author_id = self.router.memory.create_class(seed)
+            spans.insert(span_idx + 1, right)
+        if action == "merge":
+            if keep == "right":
+                left.author_id = right.author_id
+            left.x_end = right.x_end
+            spans.remove(right)
+        else:
+            left.x_end = right.x_start = x
+            right.confidence = 1.0
+        left.confidence = 1.0
+        page.edited_lines.add(line)
+        page.manual_overrides = {k: v for k, v in page.manual_overrides.items() if k[0] != line}
+        self.feedback_log.append(dict(step=len(self.feedback_log) + 1, action=action,
+                                      page_id=page_id, line_idx=line, timestamp=time.time()))
+
     def rename_author(self, author_id: int, name: str) -> None:
+        self._push_undo_snapshot()
         clean = name.strip()
         if clean:
             self.author_names[int(author_id)] = clean
@@ -515,7 +698,7 @@ class HITLSession:
     # ---------------- Serialization & Exports ----------------
 
     def get_author_display_name(self, author_id: int) -> str:
-        return self.author_names.get(author_id, f"Author_{author_id}")
+        return self.author_names.get(author_id, f"作者 {author_id + 1}" if author_id >= 0 else "待确认")
 
     def serialize_page(self, page_id: str) -> dict[str, Any]:
         st = self.pages[page_id]
@@ -546,6 +729,9 @@ class HITLSession:
             )
         return {
             "page_id": st.page_id,
+            "display_name": st.display_name or st.page_id,
+            "image_version": st.image_version,
+            "routing_params": st.routing_params,
             "image_width": st.image_width,
             "image_height": st.image_height,
             "num_lines": len(st.det_result.lines),
@@ -576,6 +762,8 @@ class HITLSession:
         pages_summary = [
             {
                 "page_id": pid,
+                "display_name": self.pages[pid].display_name or pid,
+                "image_version": self.pages[pid].image_version,
                 "num_lines": len(self.pages[pid].det_result.lines),
                 "num_spans": len(self.pages[pid].spans),
                 "authors": sorted({sp.author_id for sp in self.pages[pid].spans}),
@@ -630,6 +818,7 @@ class HITLSession:
                 records.append(
                     {
                         "page_id": pid,
+                        "page_name": st.display_name or pid,
                         "line_idx": sp["line_idx"],
                         "author_id": sp["author_id"],
                         "author_name": sp["author_name"],
@@ -700,6 +889,9 @@ class HITLSession:
                     {
                         "page_id": st.page_id,
                         "image_filename": img_fname,
+                        "display_name": st.display_name or pid,
+                        "routing_params": st.routing_params,
+                        "edited_lines": sorted(st.edited_lines),
                         "image_width": st.image_width,
                         "image_height": st.image_height,
                         "det_lines": [
@@ -769,6 +961,14 @@ class HITLSession:
                 "feedback_log": self.feedback_log,
                 "pages": pages_meta,
             }
+            if self.transcript or self.book_title:
+                book, links = manuscript.assemble(self)
+                proof = dict(book_id=self.book_id, title=self.book_title, records=self.transcript)
+                zf.writestr("proofreading.json", json.dumps(proof, ensure_ascii=False))
+                zf.writestr("source_map.json", json.dumps(
+                    dict(sources=list(manuscript.rows(self)), links=links), ensure_ascii=False))
+                if book["chapters"]:
+                    zf.writestr(f"books/{book['id']}.json", json.dumps(book, ensure_ascii=False, indent=2))
             zf.writestr(
                 "project.json",
                 json.dumps(project_manifest, ensure_ascii=False, indent=2),
@@ -795,7 +995,7 @@ class HITLSession:
 
             proj_name = str(manifest.get("project_name") or "imported_project")
             safe_dir = "".join(c if c.isalnum() or c in "-_" else "_" for c in proj_name) or "project"
-            work_img_dir = self.upload_dir / "projects" / f"{safe_dir}_{int(time.time())}"
+            work_img_dir = self.upload_dir / "projects" / f"{safe_dir[:40]}_{uuid4().hex}"
             work_img_dir.mkdir(parents=True, exist_ok=True)
 
             params = manifest.get("params", {})
@@ -817,6 +1017,12 @@ class HITLSession:
             self.author_names = {
                 int(k): str(v) for k, v in manifest.get("author_names", {}).items()
             }
+            proof = json.loads(zf.read("proofreading.json")) if "proofreading.json" in zf.namelist() else {}
+            self.transcript = proof.get("records", {})
+            self.book_id = proof.get("book_id", "")
+            if self.book_id and not re.fullmatch(r"[a-z0-9_-]{1,80}", self.book_id):
+                raise ValueError("无效的电子书标识")
+            self.book_title = proof.get("title", "")
             self.feedback_log = list(manifest.get("feedback_log", []))
             self._undo_stack.clear()
 
@@ -829,10 +1035,14 @@ class HITLSession:
             for pm in manifest.get("pages", []):
                 pid = str(pm["page_id"])
                 img_fname = str(pm["image_filename"])
+                if (not pid or pid in self.pages or Path(pid).name != pid or pid in {".", ".."}
+                        or Path(img_fname).name != img_fname or Path(img_fname).suffix.lower() not in IMAGE_EXTS):
+                    raise ValueError("工程图片名称无效")
                 arc_img = f"images/{img_fname}"
-                img_disk_path = work_img_dir / img_fname
-                if arc_img in zf.namelist():
-                    img_disk_path.write_bytes(zf.read(arc_img))
+                img_disk_path = work_img_dir / Path(img_fname).name
+                if arc_img not in zf.namelist():
+                    raise ValueError("工程缺少原图")
+                img_disk_path.write_bytes(zf.read(arc_img))
 
                 det_lines = [
                     TextLineBox(
@@ -888,6 +1098,13 @@ class HITLSession:
                 self.pages[pid] = PageState(
                     page_id=pid,
                     image_path=img_disk_path,
+                    display_name=pm.get("display_name") or pid,
+                    edited_lines=set(pm.get("edited_lines", [])),
+                    routing_params={
+                        key: pm["routing_params"][key]
+                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len")
+                        if key in pm.get("routing_params", {})
+                    },
                     image_width=det_res.image_width,
                     image_height=det_res.image_height,
                     det_result=det_res,
@@ -913,6 +1130,8 @@ class HITLSession:
         self.project_name = clean_name
         self.pages.clear()
         self.page_order.clear()
+        self.transcript.clear()
+        self.book_title = self.book_id = ""
         self.feedback_log.clear()
         self._undo_stack.clear()
 

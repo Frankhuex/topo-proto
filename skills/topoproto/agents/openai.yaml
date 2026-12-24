@@ -1,0 +1,4 @@
+interface:
+  display_name: "TopoProto"
+  short_description: "Inspect, proofread and export TopoProto manuscripts"
+  default_prompt: "Use $topoproto to inspect the selected manuscript and report uncertain readings."

@@ -1,0 +1,1292 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas"),
+  view = $("viewport");
+let state,
+  page,
+  selected,
+  draft,
+  zoom = 1,
+  dirty = false,
+  busy = false,
+  timer;
+let workspace = "",
+  projectId = null,
+  revision = 0,
+  projects = [];
+const editorURL = (path) => path + (path.includes("?") ? "&" : "?") + "workspace=" + workspace;
+const pageURL = (id) => "api/pages/" + encodeURIComponent(id);
+const nameOf = (id) =>
+  state.authors.find((a) => a.author_id === id)?.name || (id < 0 ? "待确认" : "已合并作者");
+function node(tag, text, parent, cls) {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  if (cls) n.className = cls;
+  parent.append(n);
+  return n;
+}
+function button(parent, text, fn, title = text) {
+  const b = node("button", text, parent);
+  b.title = title;
+  b.onclick = fn;
+  return b;
+}
+function toast(text) {
+  clearTimeout(timer);
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  timer = setTimeout(() => ($("toast").hidden = true), 3600);
+}
+async function request(path, body) {
+  const opts =
+    body === undefined
+      ? {}
+      : {
+          method: "POST",
+          ...(body instanceof FormData
+            ? { body }
+            : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+        };
+  const r = await fetch(workspace ? editorURL(path) : path, opts);
+  if (!r.ok) {
+    const data = await r.json().catch(() => ({}));
+    throw Error(typeof data.detail === "string" ? data.detail : "请求失败，请检查文件和服务状态");
+  }
+  return r.json();
+}
+async function run(fn) {
+  if (busy) return;
+  busy = true;
+  $("proofPanel").inert = true;
+  document.body.style.cursor = "progress";
+  try {
+    await fn();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    busy = false;
+    $("proofPanel").inert = false;
+    document.body.style.cursor = "";
+  }
+}
+function mark(value) {
+  dirty = value;
+  $("status").textContent = dirty ? "未保存" : projectId ? "已保存 v" + revision : "本地导入";
+  if (projectId) heartbeat();
+}
+function imageURL(p) {
+  return editorURL(pageURL(p.page_id) + "/image?v=" + encodeURIComponent(p.image_version || ""));
+}
+
+// Keep at most one neighboring scan decoded. Other scans use the browser cache.
+let neighbor;
+function showScan() {
+  const scan = $("scan");
+  if (!page) {
+    scan.removeAttribute("src");
+    neighbor = null;
+    return;
+  }
+  const url = imageURL(page);
+  if (scan.getAttribute("src") !== url) scan.src = url;
+  const index = state.pages.findIndex((p) => p.page_id === page.page_id);
+  const next = state.pages[index + 1];
+  neighbor = null;
+  if (!next || navigator.connection?.saveData) return;
+  neighbor = new Image();
+  neighbor.fetchPriority = "low";
+  neighbor.src = imageURL(next);
+  neighbor.decode().catch(() => {});
+}
+function refresh(data, changed = true) {
+  const reset = page?.page_id !== data.page?.page_id || data.reset;
+  state = data.state;
+  page = data.page;
+  selected = draft = null;
+  if (reset) {
+    zoom = 1;
+    view.scrollTo(0, 0);
+  }
+  if (changed) mark(true);
+  $("project").textContent = state.project_name;
+  $("model").textContent = state.encoder;
+  $("undo").disabled = !state.can_undo;
+  $("count").textContent = state.pages.length;
+  $("total").textContent = state.num_authors + " 位";
+  $("current").textContent = page?.display_name || "";
+  $("paper").hidden = !page;
+  $("empty").hidden = !!page;
+  $("empty").textContent = "导入第一张扫描图片，开始标注";
+  if (reset || !$("scan").getAttribute("src")) showScan();
+  renderPages();
+  renderAuthors();
+  renderSelection();
+  sizePaper();
+  renderLogs();
+  settings();
+}
+function mutate(path, body, message) {
+  return run(async () => {
+    await flushEdits();
+    const data = await request(path, body);
+    const updated = data.page || (page ? await request(pageURL(page.page_id)) : null);
+    refresh({ state: data.state || data, page: updated });
+    if (mode !== "annotation") await setMode(mode);
+    toast(message);
+  });
+}
+function selectPage(p, focusId = null) {
+  if (page?.page_id === p.page_id) return;
+  run(async () => {
+    // Fetch the latest annotations in parallel with image loading and decoding.
+    const img = neighbor?.getAttribute("src") === imageURL(p) ? neighbor : new Image();
+    img.src = imageURL(p);
+    img.decode().catch(() => {});
+    page = await request(pageURL(p.page_id));
+    zoom = 1;
+    selected = draft = null;
+    focusKey = null;
+    $("current").textContent = page.display_name;
+    showScan();
+    settings();
+    view.scrollTo(0, 0);
+    sizePaper();
+    renderSelection();
+    for (const [i, row] of [...$("pages").children].entries())
+      row.classList.toggle("active", state.pages[i] === p);
+    $("left").classList.remove("open");
+    if (mode === "proof") {
+      renderProof();
+      if (focusId) focusSource(focusId, true);
+    }
+  });
+}
+function rename(row, old, save) {
+  if (row.querySelector("input")) return;
+  const prev = [...row.childNodes],
+    field = document.createElement("input");
+  field.maxLength = 120;
+  field.value = old;
+  field.setAttribute("aria-label", "新名称");
+  row.replaceChildren(field);
+  field.select();
+  field.onblur = () => row.replaceChildren(...prev);
+  field.onkeydown = (e) => {
+    if (e.key === "Escape") field.blur();
+    if (e.key === "Enter" && !e.isComposing) {
+      const name = field.value.trim();
+      field.blur();
+      if (name !== old) save(name);
+    }
+  };
+}
+function renamePage(p, row) {
+  rename(row, p.display_name, (name) => mutate(pageURL(p.page_id) + "/rename", { name }, "图片已重命名"));
+}
+function renderPages() {
+  $("pages").replaceChildren();
+  state.pages.forEach((p, i) => {
+    const row = node("div", "", $("pages"), "page" + (page?.page_id === p.page_id ? " active" : ""));
+    const b = button(row, "", () => selectPage(p), p.display_name);
+    node("small", String(i + 1).padStart(2, "0"), b);
+    node("b", p.display_name, b);
+    node("small", p.num_lines + " 行，" + p.authors.length + " 位作者", b);
+    b.ondblclick = () => renamePage(p, row);
+    button(row, "✎", () => renamePage(p, row), "重命名图片");
+  });
+}
+function options(select, authors) {
+  select.replaceChildren(...authors.map((a) => new Option(a.name, a.author_id)));
+}
+function renderAuthors() {
+  $("authors").replaceChildren();
+  for (const a of state.authors) {
+    const row = node("div", "", $("authors"), "row");
+    node("span", "", row, "dot").style.background = a.color;
+    const edit = () =>
+      rename(row, a.name, (name) =>
+        mutate("api/authors/rename", { name, author_id: a.author_id }, "作者名称已更新"),
+      );
+    button(row, a.name, edit, a.name + "，点击重命名");
+    node("small", a.num_spans + " 段", row);
+    button(row, "✎", edit, "重命名作者");
+  }
+  options($("source"), state.authors);
+  options($("dest"), state.authors);
+  $("dest").selectedIndex = 1;
+  $("merge").disabled = state.authors.length < 2;
+}
+function renderLogs() {
+  $("logs").replaceChildren();
+  for (const e of [...state.feedback_log].reverse()) {
+    const p = state.pages.find((p) => p.page_id === e.page_id);
+    const what =
+      { move: "移动分界线", split: "切分文字", merge: "合并相邻段" }[e.action] ||
+      nameOf(e.old_author) + " → " + nameOf(e.new_author);
+    node(
+      "p",
+      p ? p.display_name + " 第 " + (e.line_idx + 1) + " 行，" + what : "合并到 " + nameOf(e.target_id),
+      $("logs"),
+    );
+  }
+  if (!state.feedback_log.length) $("logs").textContent = "还没有标注操作";
+}
+function sizePaper() {
+  if (!page) return;
+  const w = Math.max(100, view.clientWidth - 2 * parseFloat(getComputedStyle(view).paddingLeft)) * zoom;
+  $("paper").style.width = w + "px";
+  $("paper").style.height = (w * page.image_height) / page.image_width + "px";
+  $("zoom").textContent = Math.round(zoom * 100) + "%";
+  draw();
+}
+new ResizeObserver(sizePaper).observe(view);
+function scale(z) {
+  const x = (view.scrollLeft + view.clientWidth / 2) / zoom,
+    y = (view.scrollTop + view.clientHeight / 2) / zoom;
+  zoom = Math.max(0.5, Math.min(5, z));
+  sizePaper();
+  view.scrollTo(x * zoom - view.clientWidth / 2, y * zoom - view.clientHeight / 2);
+}
+$("plus").onclick = () => scale(zoom * 1.25);
+$("minus").onclick = () => scale(zoom / 1.25);
+$("zoom").onclick = () => scale(1);
+view.onwheel = (e) => {
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    scale(zoom * (e.deltaY > 0 ? 0.9 : 1.1));
+  }
+};
+$("overlay").onclick = () => {
+  canvas.hidden = !canvas.hidden;
+  canvas.style.visibility = canvas.hidden ? "hidden" : "visible";
+  $("overlay").textContent = canvas.hidden ? "显示标注" : "隐藏标注";
+};
+function shape(tag, attrs, parent = canvas) {
+  const n = document.createElementNS(canvas.namespaceURI, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  parent.append(n);
+  return n;
+}
+function pair(left) {
+  return page.spans.find((s) => s.line_idx === left.line_idx && s.x_start === left.x_end);
+}
+function begin(left, right) {
+  if (!right && left.x_end - left.x_start < 2) return toast("选区太短，无法继续切分");
+  canvas.hidden = false;
+  canvas.style.visibility = "visible";
+  $("overlay").textContent = "隐藏标注";
+  draft = { left, right, x: right ? left.x_end : Math.round((left.x_start + left.x_end) / 2) };
+  selected = left;
+  renderSelection();
+  draw();
+}
+function renderSelection() {
+  const box = $("selection");
+  box.replaceChildren();
+  $("hint").textContent = !page
+    ? "请选择图片"
+    : draft
+      ? "拖动分界线或按左右键微调，Enter 确认，Esc 取消"
+      : "点击文字框修改作者或切分，按住空格拖动画布，Ctrl + 滚轮缩放";
+  if (!selected) return;
+  const s = selected;
+  node("h2", "第 " + (s.line_idx + 1) + " 行，" + s.author_name, box);
+  if (draft) {
+    const { left, right } = draft;
+    node("p", right ? "拖动分界线，调整两侧作者范围" : "拖动分界线，选择右段作者", box);
+    if (!right) {
+      const select = node("select", "", box);
+      select.id = "target";
+      options(
+        select,
+        state.authors.filter((a) => a.author_id !== s.author_id),
+      );
+      select.add(new Option("创建新作者", "new"));
+    }
+    button(box, "确认" + (right ? "调整" : "切分"), () => commit(right ? "move" : "split")).className =
+      "primary";
+    button(box, "取消", cancel);
+    if (right) {
+      node("p", "也可以仅合并这两段", box);
+      const keep = node("select", "", box);
+      keep.id = "keep";
+      keep.add(new Option("保留左段 " + left.author_name, "left"));
+      keep.add(new Option("保留右段 " + right.author_name, "right"));
+      button(box, "合并这两段", () => commit("merge"));
+    }
+    return;
+  }
+  const select = node("select", "", box);
+  options(select, state.authors);
+  select.add(new Option("创建新作者", "new"));
+  select.value = String(s.author_id);
+  const label = node("label", "", box);
+  const prop = node("input", "", label);
+  prop.type = "checkbox";
+  label.append("同步重算后续页");
+  button(box, "更改作者", () => {
+    if (!select.value || select.value === String(s.author_id)) return toast("请选择另一位作者");
+    const create = select.value === "new";
+    mutate(
+      "api/feedback/reassign",
+      {
+        page_id: page.page_id,
+        span_idx: s.span_idx,
+        create_new: create,
+        target_author_id: create ? null : Number(select.value),
+        propagate_downstream: prop.checked,
+      },
+      "作者已更新",
+    );
+  }).className = "primary";
+  button(box, "切分", () => begin(s, null));
+  const prev = page.spans.find((p) => pair(p) === s),
+    next = pair(s);
+  if (prev) button(box, "调整左边界", () => begin(prev, s));
+  if (next) button(box, "调整右边界", () => begin(s, next));
+  button(box, "取消", cancel);
+}
+function cancel() {
+  draft = selected = null;
+  renderSelection();
+  draw();
+}
+function commit(action) {
+  const body = {
+    span_idx: draft.left.span_idx,
+    action,
+    x: draft.x,
+    keep: $("keep")?.value || "left",
+    create_new: $("target")?.value === "new",
+    target_author_id: $("target") && $("target").value !== "new" ? Number($("target").value) : null,
+  };
+  mutate(pageURL(page.page_id) + "/boundary", body, "已更新当前行，可按 Ctrl+Z 撤销");
+}
+function draw() {
+  canvas.replaceChildren();
+  if (!page) return;
+  canvas.setAttribute("viewBox", [0, 0, page.image_width, page.image_height].join(" "));
+  const polygons = new Map();
+  for (const s of page.spans) {
+    const poly = shape("polygon", {
+      points: s.polygon.join(" "),
+      fill: s.color,
+      stroke: s.color,
+      class: s === selected ? "selected" : "",
+    });
+    polygons.set(s, poly);
+    shape("title", {}, poly).textContent = s.author_name + "，第 " + (s.line_idx + 1) + " 行";
+    poly.onclick = () => {
+      if (mode === "proof") {
+        const row = proof.rows.find((r) => r.page_id === page.page_id && r.span_idx === s.span_idx);
+        if (row) focusSource(row.id, true);
+        return;
+      }
+      if (!draft) {
+        selected = s;
+        renderSelection();
+        draw();
+        $("right").classList.add("open");
+        $("right").classList.remove("closed");
+        $("right").scrollTop = 0;
+      }
+    };
+  }
+  if (!draft) return;
+  const { left, right } = draft,
+    end = right || left;
+  const [a, , , d] = left.polygon,
+    [, b, c] = end.polygon;
+  const min = left.x_start,
+    max = end.x_end;
+  const mix = (u, v, t) => u.map((n, i) => n + t * (v[i] - n));
+  const unit = page.image_width / Math.max(1, $("paper").clientWidth);
+  const handle = shape("g", { class: "handle" });
+  const bar = shape("line", { stroke: "#07372f", "stroke-width": 3 * unit }, handle);
+  const hit = shape("line", { stroke: "transparent", "stroke-width": 24 * unit }, handle);
+  const dot = shape(
+    "circle",
+    { r: 8 * unit, fill: "#126759", stroke: "white", "stroke-width": 2 * unit },
+    handle,
+  );
+  function preview() {
+    const t = (draft.x - min) / (max - min),
+      u = mix(a, b, t),
+      v = mix(d, c, t);
+    for (const line of [bar, hit])
+      for (const [k, val] of Object.entries({ x1: u[0], y1: u[1], x2: v[0], y2: v[1] }))
+        line.setAttribute(k, val);
+    const mid = mix(u, v, 0.5);
+    dot.setAttribute("cx", mid[0]);
+    dot.setAttribute("cy", mid[1]);
+    if (right) {
+      polygons.get(left).setAttribute("points", [a, u, v, d].join(" "));
+      polygons.get(right).setAttribute("points", [u, b, c, v].join(" "));
+    }
+  }
+  preview();
+  handle.onpointerdown = (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+  };
+  handle.onpointermove = (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(canvas.getScreenCTM().inverse());
+    const [x, y] = mix(a, d, 0.5),
+      [bx, by] = mix(b, c, 0.5),
+      dx = bx - x,
+      dy = by - y;
+    const t = ((p.x - x) * dx + (p.y - y) * dy) / (dx * dx + dy * dy);
+    draft.x = Math.max(min + 1, Math.min(max - 1, Math.round(min + t * (max - min))));
+    preview();
+  };
+}
+function settings(defaults = false) {
+  const params = {
+    routing_mode: state.routing_mode,
+    ...state.params,
+    ...(defaults ? {} : page?.routing_params),
+  };
+  $("mode").value = params.routing_mode;
+  $("penalty").value = params.switch_penalty;
+  $("minimum").value = params.min_segment_len;
+  $("threshold").value = params.novelty_threshold;
+  $("reroute").disabled = !page;
+  if (!defaults) {
+    $("scope").value = "page";
+    $("preserve").checked = true;
+  }
+  for (const el of document.querySelectorAll("input[type=range]")) {
+    el.oninput = () => (el.previousElementSibling.value = el.value);
+    el.oninput();
+  }
+  $("mode").onchange = () =>
+    document.querySelectorAll(".segment").forEach((el) => (el.hidden = $("mode").value === "token"));
+  $("mode").onchange();
+}
+const help = $("help");
+for (const el of document.querySelectorAll(".info")) {
+  el.setAttribute("aria-label", "查看" + el.parentElement.firstChild.textContent + "说明");
+  el.setAttribute("aria-describedby", "help");
+  el.onmouseenter =
+    el.onfocus =
+    el.onclick =
+      () => {
+        help.textContent = el.dataset.help;
+        help.hidden = false;
+        const r = el.getBoundingClientRect();
+        const rail = $("right").getBoundingClientRect().left;
+        help.style.left =
+          (rail > help.offsetWidth + 16
+            ? rail - help.offsetWidth - 8
+            : Math.max(8, Math.min(innerWidth - help.offsetWidth - 8, r.left - 100))) + "px";
+        help.style.top =
+          (r.bottom + help.offsetHeight + 12 > innerHeight ? r.top - help.offsetHeight - 8 : r.bottom + 8) +
+          "px";
+      };
+  el.onmouseleave = el.onblur = () => (help.hidden = true);
+}
+document.addEventListener("scroll", () => (help.hidden = true), true);
+$("merge").onclick = () => {
+  const source_id = Number($("source").value),
+    target_id = Number($("dest").value);
+  if (source_id === target_id) return toast("请选择两位不同作者");
+  if (confirm("将所有图片中的「" + nameOf(source_id) + "」合并到「" + nameOf(target_id) + "」？"))
+    mutate("api/feedback/merge", { source_id, target_id }, "已合并作者");
+};
+$("defaults").onclick = () => settings(true);
+$("reroute").onclick = () => {
+  if (!page || busy) return;
+  if (draft) return toast("请先确认或取消正在调整的分界线");
+  const scope = $("scope").value;
+  const preserve = $("preserve").checked;
+  const index = state.pages.findIndex((p) => p.page_id === page.page_id);
+  const count = { page: 1, following: state.pages.length - index, all: state.pages.length }[scope];
+  if (
+    (!preserve || count > 1) &&
+    !confirm(
+      "将重新识别 " +
+        count +
+        " 张图片。" +
+        (preserve ? "已人工编辑的行保持不变。" : "这些图片的人工改标和分界将被清除。") +
+        "可按 Ctrl+Z 撤销，继续吗？",
+    )
+  )
+    return;
+  mutate(
+    pageURL(page.page_id) + "/reroute",
+    {
+      scope,
+      preserve,
+      routing_mode: $("mode").value,
+      novelty_threshold: Number($("threshold").value),
+      switch_penalty: Number($("penalty").value),
+      min_segment_len: Number($("minimum").value),
+    },
+    "已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
+  );
+};
+$("undo").onclick = () =>
+  run(async () => {
+    await flushEdits();
+    const data = await request("api/feedback/undo", {});
+    refresh({ state: data.state, page: page ? await request(pageURL(page.page_id)) : null });
+    if (mode !== "annotation") await setMode(mode);
+    toast("已撤销");
+  });
+const add = $("add");
+add.onclick = () => $("upload").click();
+function importImages(files) {
+  if (mode !== "annotation") return toast("请在作者标注模式下导入图片");
+  if (!files.length) return;
+  if (busy) return toast("正在处理其他操作，请稍后再导入");
+  const images = Array.from(files).filter(
+    (file) =>
+      file.type.startsWith("image/") || (!file.type && /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name)),
+  );
+  if (!images.length) return toast("请选择图片文件");
+  run(async () => {
+    let imported = 0;
+    const failed = [];
+    for (const [index, file] of images.entries()) {
+      toast("正在导入 " + (index + 1) + "/" + images.length + " " + file.name);
+      const form = new FormData();
+      form.append("file", file);
+      try {
+        const data = await request("api/upload", form);
+        refresh({ ...data, reset: true });
+        imported++;
+      } catch (error) {
+        failed.push(file.name + "：" + error.message);
+      }
+    }
+    const skipped = files.length - images.length;
+    toast(
+      [
+        "已导入 " + imported + " 张图片",
+        skipped && "跳过 " + skipped + " 个非图片文件",
+        failed.length && failed.length + " 张失败（" + failed[0] + "）",
+      ]
+        .filter(Boolean)
+        .join("，"),
+    );
+  });
+}
+$("upload").onchange = (e) => {
+  const files = Array.from(e.target.files);
+  e.target.value = "";
+  importImages(files);
+};
+// Keep a missed drop from navigating away from the current annotation session.
+for (const type of ["dragover", "drop"]) {
+  document.addEventListener(type, (e) => {
+    if (!e.dataTransfer.types.includes("Files") || e.target.matches('input[type="file"]')) return;
+    e.preventDefault();
+    const inside = add.contains(e.target);
+    add.classList.toggle("dragging", inside && type === "dragover" && !busy);
+    if (type === "dragover") e.dataTransfer.dropEffect = inside && !busy ? "copy" : "none";
+    else if (inside) importImages(Array.from(e.dataTransfer.files));
+  });
+}
+add.ondragleave = () => add.classList.remove("dragging");
+$("open").onclick = () => $("zip").click();
+$("zip").onchange = (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const body = new FormData();
+  body.append("file", file);
+  run(async () => {
+    toast("正在导入工程…");
+    await beginEditor(null, "api/project/load", body);
+    toast("已导入。点击保存到云端后才会公开。");
+  });
+};
+$("new").onclick = () => $("create").showModal();
+$("form").onsubmit = (e) => {
+  e.preventDefault();
+  const data = new FormData(e.target);
+  for (const key of ["files", "reference_zip"]) if (!data.get(key).name) data.delete(key);
+  if (!data.get("project_name").trim()) return;
+  $("create").close();
+  run(async () => {
+    toast("正在创建工程…");
+    await beginEditor(null, "api/project/new", data);
+    mark(true);
+    await publish(state.project_name);
+    $("form").reset();
+  });
+};
+$("local").onclick = () =>
+  run(async () => {
+    $("downloads").close();
+    await flushEdits();
+    const a = document.createElement("a");
+    a.href = editorURL("api/project/export");
+    a.download = state.project_name + ".topo.zip";
+    a.click();
+  });
+$("export").onclick = () => $("downloads").showModal();
+$("json").onclick = () => {
+  $("downloads").close();
+  location.href = editorURL("api/export/mllm?ocr=" + Number($("ocr").checked));
+};
+$("gt").onclick = () => {
+  $("downloads").close();
+  run(async () => {
+    const result = await request("api/export/ground_truth", {});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: "application/json" }));
+    a.download = state.project_name + "-ground_truth.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  });
+};
+document.querySelectorAll("[data-close]").forEach((el) => (el.onclick = () => el.closest("dialog").close()));
+for (const id of ["Left", "Right"]) {
+  $("toggle" + id).onclick = () => {
+    const el = $(id.toLowerCase());
+    if (matchMedia("(max-width:950px)").matches) {
+      $(id === "Left" ? "right" : "left").classList.remove("open");
+      el.classList.toggle("open");
+    } else el.classList.toggle("closed");
+  };
+}
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("aside,#toggleLeft,#toggleRight"))
+    document.querySelectorAll("aside.open").forEach((el) => el.classList.remove("open"));
+});
+let space = false,
+  pan;
+view.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!space) return;
+    e.preventDefault();
+    e.stopPropagation();
+    view.setPointerCapture(e.pointerId);
+    pan = { x: e.clientX + view.scrollLeft, y: e.clientY + view.scrollTop };
+  },
+  true,
+);
+view.onpointermove = (e) => {
+  if (pan) view.scrollTo(pan.x - e.clientX, pan.y - e.clientY);
+};
+view.onlostpointercapture = () => (pan = null);
+window.onblur = () => {
+  pan = null;
+  space = false;
+};
+document.onkeyup = (e) => {
+  if (e.code === "Space") space = false;
+};
+document.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    help.hidden = true;
+    if (draft && e.target.matches("select")) cancel();
+  }
+  if (
+    mode === "proof" &&
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === "s" &&
+    !document.querySelector("dialog[open]")
+  ) {
+    e.preventDefault();
+    $("save").click();
+    return;
+  }
+  if (e.target.matches("input,select,textarea") || document.querySelector("dialog[open]")) return;
+  if (!workspace || !state) return;
+  const key = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && ["z", "s"].includes(key)) {
+    e.preventDefault();
+    $(key === "z" ? "undo" : "save").click();
+    return;
+  }
+  if (!page || mode === "preview") return;
+  if (e.code === "Space" && !e.target.matches("button,summary")) {
+    space = true;
+    e.preventDefault();
+  }
+  if (key === "escape") cancel();
+  const i = state.pages.findIndex((p) => p.page_id === page.page_id);
+  if (key === "f2") {
+    e.preventDefault();
+    $("left").classList.remove("closed");
+    $("left").classList.add("open");
+    renamePage(state.pages[i], $("pages").children[i]);
+  }
+  if (key === "enter" && draft) {
+    e.preventDefault();
+    commit(draft.right ? "move" : "split");
+  }
+  if (["arrowleft", "arrowright"].includes(key)) {
+    e.preventDefault();
+    const step = key === "arrowleft" ? -1 : 1;
+    if (draft) {
+      draft.x = Math.max(
+        draft.left.x_start + 1,
+        Math.min((draft.right || draft.left).x_end - 1, draft.x + step),
+      );
+      draw();
+    } else if (state.pages[i + step]) selectPage(state.pages[i + step]);
+  }
+};
+window.onbeforeunload = (e) => {
+  if (dirty) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+};
+
+// A nickname is a label for other visitors, never a credential.
+let nickname = localStorage.getItem("topo-name") || "访客 " + Math.floor(1000 + Math.random() * 9000);
+function setNickname(name) {
+  nickname = name;
+  localStorage.setItem("topo-name", name);
+  $("nickname").textContent = name + "  ✎";
+}
+setNickname(nickname);
+$("nickname").onclick = () => {
+  $("visitorName").value = nickname;
+  $("identity").showModal();
+  $("visitorName").select();
+};
+$("identityForm").onsubmit = (e) => {
+  e.preventDefault();
+  const value = $("visitorName").value.trim();
+  if (!value) return;
+  setNickname(value);
+  $("identity").close();
+  heartbeat();
+};
+function visitorsText(list, self) {
+  const names = list.map((v) => {
+    const duplicate = list.some((o) => o.id !== v.id && o.name === v.name);
+    return (
+      v.name +
+      (duplicate ? " #" + v.id.slice(0, 4) : "") +
+      (v.id === self ? "（我）" : "") +
+      (v.editing ? " 正在修改" : "")
+    );
+  });
+  return names.join("、");
+}
+let pulse = 0;
+async function heartbeat() {
+  if (!projectId || !workspace) return;
+  const ticket = ++pulse;
+  try {
+    const data = await request("api/presence", { nickname, editing: dirty });
+    if (ticket !== pulse || !projectId) return;
+    const bar = $("presence");
+    bar.hidden = false;
+    bar.classList.toggle("shared", data.visitors.length > 1);
+    bar.textContent =
+      data.visitors.length +
+      " 人在线　" +
+      visitorsText(data.visitors, data.self) +
+      (data.visitors.length > 1 ? "　多人正在访问，请协调修改范围。" : "");
+  } catch (err) {
+    if (ticket === pulse && projectId) {
+      $("presence").hidden = false;
+      $("presence").textContent = "在线状态不可用，" + err.message;
+    }
+  }
+}
+function showEditor(on) {
+  $("library").hidden = on;
+  $("modes").hidden = !on;
+  resetManuscript();
+  document.querySelector("main").hidden = !on;
+  for (const id of ["editorTools", "homeLink", "project"]) $(id).hidden = !on;
+  $("presence").hidden = true;
+  $("status").textContent = "";
+}
+async function release() {
+  const key = workspace;
+  workspace = "";
+  projectId = null;
+  revision = 0;
+  dirty = false;
+  pulse++;
+  if (key) await fetch("api/workspaces/close?workspace=" + key, { method: "POST" }).catch(() => {});
+}
+async function beginEditor(id, path, body) {
+  const data = await request("api/workspaces", { project_id: id });
+  workspace = data.workspace;
+  projectId = data.id;
+  revision = data.revision;
+  try {
+    const initial = path ? await request(path, body) : data;
+    showEditor(true);
+    refresh({ ...initial, reset: true }, false);
+    mark(false);
+  } catch (err) {
+    await release();
+    showEditor(false);
+    throw err;
+  }
+}
+$("homeLink").onclick = () => {
+  if (dirty && !confirm("还有未保存的修改，返回列表会丢失这些修改。确定返回吗？")) return;
+  run(async () => {
+    await release();
+    showEditor(false);
+    page = state = selected = draft = neighbor = null;
+    $("scan").removeAttribute("src");
+    canvas.replaceChildren();
+    await loadProjects();
+  });
+};
+async function publish(name, copy = false) {
+  await flushEdits();
+  const saved = await request("api/projects/save", { name, as_copy: copy });
+  projectId = saved.id;
+  revision = saved.revision;
+  state.project_name = saved.name;
+  $("project").textContent = saved.name;
+  mark(false);
+  toast("已保存到公开工程库，版本 " + revision);
+}
+function askPublish(copy) {
+  $("cloudName").value = state.project_name + (copy ? " 副本" : "");
+  $("publish").showModal();
+}
+$("publishForm").onsubmit = (e) => {
+  e.preventDefault();
+  const name = $("cloudName").value.trim();
+  if (!name) return;
+  $("publish").close();
+  run(() => publish(name, !!projectId));
+};
+$("save").onclick = () => {
+  if (!workspace || busy) return;
+  if (draft) return toast("请先确认或取消分界线调整");
+  if (!projectId) return askPublish(false);
+  run(() => publish(state.project_name));
+};
+$("copy").onclick = () => {
+  $("downloads").close();
+  askPublish(true);
+};
+function renderProjects() {
+  const key = $("search").value.trim().toLocaleLowerCase();
+  const matches = projects.filter((item) => item.name.toLocaleLowerCase().includes(key));
+  if ($("sort").value === "name") matches.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  $("projectCount").textContent = (key ? "搜索结果 " : "全部工程 ") + matches.length;
+  const list = $("projects");
+  list.replaceChildren();
+  if (!matches.length) {
+    const empty = node("div", "", list, "noProjects");
+    node("h2", key ? "没有匹配的工程" : "从第一份手稿开始", empty);
+    node("p", key ? "换个名称试试。" : "新建工程并添加扫描图片，或导入已有的 .topo.zip 文件。", empty);
+    return;
+  }
+  const titles = node("div", "", list, "projectRow headings");
+  for (const text of ["工程名称", "标注概况", "正在访问", "更新时间", "操作"]) node("span", text, titles);
+  for (const item of matches) {
+    const row = node("div", "", list, "projectRow");
+    const open = () =>
+      run(async () => {
+        toast("正在打开工程…");
+        await beginEditor(item.id);
+        $("toast").hidden = true;
+      });
+    const heading = button(row, "", open, "打开 " + item.name);
+    heading.className = "projectTitle";
+    const book = node("span", item.name.slice(0, 1), heading, "book");
+    book.setAttribute("aria-hidden", "true");
+    const title = node("span", "", heading);
+    node("b", item.name, title);
+    node("small", "版本 " + item.revision + "　" + (item.size / 1048576).toFixed(1) + " MB", title);
+    const summary = node("div", item.pages + " 张图片", row);
+    node("small", item.authors + " 位作者，" + item.spans + " 段标注", summary);
+    const visitors = node("div", "", row, "visitors");
+    visitors.dataset.pid = item.id;
+    node(
+      "time",
+      new Date(item.updated * 1000).toLocaleString("zh-CN", {
+        month: "2-digit",
+        day: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }),
+      row,
+    );
+    const actions = node("div", "", row, "actions");
+    button(actions, "打开", open);
+    button(actions, "校对", () =>
+      run(async () => {
+        await beginEditor(item.id);
+        await setMode("proof");
+      }),
+    );
+    button(actions, "预览", () =>
+      run(async () => {
+        await beginEditor(item.id);
+        await setMode("preview");
+      }),
+    );
+    button(actions, "下载", () => {
+      const versions = $("versions");
+      versions.replaceChildren();
+      $("versionName").textContent = item.name;
+      for (let i = item.revision; i > Math.max(0, item.revision - 5); i--) {
+        const link = node(
+          "a",
+          "版本 " + i + (i === item.revision ? "（最新）" : "") + "　下载工程",
+          versions,
+        );
+        link.href = "api/projects/" + item.id + "/download?revision=" + i;
+        link.download = item.name + "-v" + i + ".topo.zip";
+      }
+      $("history").showModal();
+    });
+  }
+  renderVisitors();
+}
+function renderVisitors() {
+  const visitors = new Map(projects.map((p) => [p.id, p.visitors]));
+  for (const cell of document.querySelectorAll(".visitors")) {
+    const list = visitors.get(cell.dataset.pid) || [];
+    cell.classList.toggle("online", list.length > 0);
+    cell.textContent = list.length ? visitorsText(list) : "暂无访客";
+  }
+}
+$("search").oninput = $("sort").onchange = renderProjects;
+async function loadProjects() {
+  try {
+    const result = await request("api/projects");
+    if (workspace) return;
+    const changed =
+      result.length !== projects.length ||
+      result.some((item, i) => item.id !== projects[i]?.id || item.revision !== projects[i]?.revision);
+    projects = result;
+    if (changed || !projects.length || !$("projects").childNodes.length) renderProjects();
+    else renderVisitors();
+  } catch (err) {
+    toast("工程列表加载失败，" + err.message);
+  }
+}
+window.addEventListener("pagehide", (e) => {
+  if (!workspace) return;
+  navigator.sendBeacon(editorURL(e.persisted ? "api/leave" : "api/workspaces/close"));
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) heartbeat();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) workspace ? heartbeat() : loadProjects();
+});
+setInterval(() => (workspace ? heartbeat() : loadProjects()), 10000);
+loadProjects();
+
+// OCR records belong to the original author spans. Publishing flattens them into paragraphs.
+let mode = "annotation",
+  proof = null,
+  edits = {},
+  metaDirty = false,
+  focusKey = null;
+const main = document.querySelector("main");
+const breaks = {
+  join: "接上文",
+  paragraph: "新段落",
+  scene: "场景分隔",
+  chapter: "新章节",
+  skip: "忽略此框",
+};
+function displayMode(next) {
+  mode = next;
+  main.classList.toggle("proof", mode === "proof");
+  main.classList.toggle("preview", mode === "preview");
+  $("proofPanel").hidden = mode !== "proof";
+  $("reading").hidden = mode !== "preview";
+  for (const tab of ["proof", "annotation", "preview"])
+    $(tab + "Tab").classList.toggle("active", tab === mode);
+}
+function resetManuscript() {
+  proof = null;
+  edits = {};
+  metaDirty = false;
+  focusKey = null;
+  displayMode("annotation");
+  $("novel").replaceChildren();
+  $("proofRows").replaceChildren();
+  canvas.hidden = false;
+  canvas.style.visibility = "visible";
+  $("overlay").textContent = "隐藏标注";
+}
+function receiveProof(result) {
+  proof = result;
+  edits = {};
+  metaDirty = false;
+  $("bookTitle").value = proof.book.title;
+  $("bookSlug").value = proof.book.id;
+  $("undo").disabled = !proof.can_undo;
+}
+async function flushEdits() {
+  if (!proof || (!Object.keys(edits).length && !metaDirty)) return;
+  const book_id = $("bookSlug").value.trim(),
+    title = $("bookTitle").value.trim();
+  if (!/^[a-z0-9_-]{1,80}$/.test(book_id) || !title) throw Error("请检查书名和书库 ID");
+  const result = await request("api/manuscript", { book_id, title, edits });
+  receiveProof(result);
+  if (mode === "proof") renderProof();
+}
+async function setMode(next) {
+  if (draft) throw Error("请先完成分界线调整");
+  await flushEdits();
+  if (next !== "annotation") receiveProof(await request("api/manuscript"));
+  selected = null;
+  focusKey = null;
+  displayMode(next);
+  renderSelection();
+  sizePaper();
+  if (next === "proof") renderProof();
+  if (next === "preview") renderNovel();
+}
+for (const tab of ["proof", "annotation", "preview"]) $(tab + "Tab").onclick = () => run(() => setMode(tab));
+for (const id of ["bookTitle", "bookSlug"])
+  $(id).oninput = () => {
+    metaDirty = true;
+    mark(true);
+  };
+function proofStatus() {
+  const done = proof.rows.filter((r) => r.edit.reviewed).length;
+  const missing = proof.rows.filter((r) => !r.engine).length;
+  const pending = proof.rows.filter((r) => r.edit.note && !r.edit.reviewed).length;
+  $("proofCount").textContent =
+    "已核 " + done + " / " + proof.rows.length + (missing ? "，待识别 " + missing : "");
+  $("findNote").textContent = pending ? "待核备注 " + pending + " ›" : "下一条未核 ›";
+  $("findNote").disabled = done === proof.rows.length;
+}
+function focusSource(id, scroll) {
+  const row = proof.rows.find((r) => r.id === id);
+  if (!row) return;
+  if (page.page_id !== row.page_id) {
+    selectPage(
+      state.pages.find((p) => p.page_id === row.page_id),
+      id,
+    );
+    return;
+  }
+  focusKey = id;
+  const target = $("source-" + id);
+  $("proofRows").querySelector(".highlight")?.classList.remove("highlight");
+  target.classList.add("highlight");
+  if (scroll) target.scrollIntoView({ block: "center" });
+  selected = page.spans.find((s) => s.span_idx === row.span_idx);
+  draw();
+  const poly = canvas.querySelector(".selected");
+  if (poly) {
+    const r = poly.getBoundingClientRect(),
+      v = view.getBoundingClientRect();
+    view.scrollBy({
+      top: r.top + r.height / 2 - v.top - v.height / 2,
+      left: r.left + r.width / 2 - v.left - v.width / 2,
+      behavior: "instant",
+    });
+  }
+}
+$("findNote").onclick = () => {
+  const index = proof.rows.findIndex((r) => r.id === focusKey);
+  const after = proof.rows.slice(index + 1).concat(proof.rows.slice(0, index + 1));
+  const next = after.find((r) => r.edit.note && !r.edit.reviewed) || after.find((r) => !r.edit.reviewed);
+  if (next) focusSource(next.id, true);
+};
+function renderProof() {
+  const list = $("proofRows"),
+    scroll = list.scrollTop;
+  list.replaceChildren();
+  proofStatus();
+  $("hint").textContent = "点击原稿中的文字框定位校对内容。左右键切页，Ctrl+S 保存工程。";
+  const rows = proof.rows.filter((r) => r.page_id === page?.page_id);
+  if (!rows.length) node("p", "当前页没有可校对的文字区域。", list);
+  for (const row of rows) {
+    const box = node("div", "", list, "proofRow");
+    box.id = "source-" + row.id;
+    box.onfocusin = () => {
+      if (focusKey !== row.id) focusSource(row.id, false);
+    };
+    box.onclick = () => {
+      if (focusKey !== row.id) focusSource(row.id, false);
+    };
+    const head = node("div", "", box, "row");
+    node("span", "", head, "dot").style.background = row.color;
+    node("b", "第 " + (row.line_idx + 1) + " 行　" + row.author_name, head);
+    node("i", "", head);
+    const how = node("select", "", head);
+    how.setAttribute("aria-label", "段落连接方式");
+    how.add(new Option("自动（" + breaks[row.automatic] + "）", ""));
+    for (const [value, text] of Object.entries(breaks)) how.add(new Option(text, value));
+    how.value = row.edit.before || "";
+    const chapter = node("input", "", box);
+    chapter.placeholder = "章节名";
+    chapter.maxLength = 200;
+    chapter.value = row.edit.chapter || "";
+    const text = node("textarea", "", box);
+    text.rows = 2;
+    text.value = row.text;
+    text.placeholder = "可直接录入或运行 OCR";
+    text.maxLength = 20000;
+    text.setAttribute("aria-label", "第 " + (row.line_idx + 1) + " 行正文");
+    const raw = node("details", "", box);
+    node(
+      "summary",
+      row.engine
+        ? "OCR 原文　" + Math.round(row.ocr_confidence * 100) + "%　" + (row.raw || "未识别出文字")
+        : "尚未识别",
+      raw,
+    );
+    node("p", row.raw || "空", raw);
+    const reset = button(raw, "恢复机器原文", () => {
+      text.value = row.raw;
+      saveEdit(false);
+    });
+    reset.disabled = !row.engine;
+    const controls = node("div", "", box, "row");
+    const label = node("label", "", controls);
+    const review = node("input", "", label);
+    review.type = "checkbox";
+    review.checked = !!row.edit.reviewed;
+    label.append("已核对");
+    const note = node("input", "", controls);
+    note.placeholder = "待核备注";
+    note.value = row.edit.note || "";
+    note.maxLength = 500;
+    note.title = note.value;
+    const message = node("small", "", box, "note");
+    function update() {
+      chapter.hidden = how.value !== "chapter";
+      box.classList.toggle("ignored", how.value === "skip");
+      message.textContent = note.value;
+      message.hidden = !note.value || review.checked;
+      box.classList.toggle("flagged", !message.hidden);
+    }
+    function saveEdit(includeText = true) {
+      const edit = {
+        before: how.value || null,
+        reviewed: review.checked,
+        note: note.value,
+        chapter: chapter.value,
+      };
+      if (includeText && (text.value !== row.raw || Object.hasOwn(row.edit, "text"))) edit.text = text.value;
+      row.edit = edits[row.id] = edit;
+      row.text = text.value;
+      update();
+      proofStatus();
+      $("undo").disabled = false;
+      if (!dirty) mark(true);
+    }
+    text.oninput =
+      chapter.oninput =
+      note.oninput =
+      how.onchange =
+        () => {
+          review.checked = false;
+          saveEdit();
+        };
+    review.onchange = () => saveEdit();
+    text.onkeydown = (e) => {
+      if (
+        e.key === "Backspace" &&
+        text.selectionStart === 0 &&
+        text.selectionEnd === 0 &&
+        how.value !== "join"
+      ) {
+        e.preventDefault();
+        how.value = "join";
+        how.onchange();
+      }
+    };
+    update();
+  }
+  list.scrollTop = focusKey ? scroll : 0;
+  if (focusKey) $("source-" + focusKey)?.classList.add("highlight");
+}
+$("recognize").onclick = () =>
+  run(async () => {
+    if (!page) throw Error("请先导入图片");
+    const scope = $("ocrScope").value;
+    if (scope === "again" && !confirm("重新识别本页将更新机器原文，已手动修改的文字会保留。继续吗？")) return;
+    await flushEdits();
+    $("recognize").textContent = "正在识别…";
+    $("recognize").disabled = true;
+    try {
+      const data = await request("api/manuscript/ocr", {
+        page_id: scope === "all" ? null : page.page_id,
+        force: scope === "again",
+      });
+      receiveProof(data);
+      renderProof();
+      if (data.processed) mark(true);
+      toast(
+        data.processed
+          ? "已识别 " + data.processed + " 个区域并自动分段，请保存到云端"
+          : "选定区域已有 OCR 结果",
+      );
+    } finally {
+      $("recognize").textContent = "OCR 与自动排版";
+      $("recognize").disabled = false;
+    }
+  });
+function renderNovel() {
+  const article = $("novel"),
+    book = proof.book;
+  article.replaceChildren();
+  $("reading").scrollTop = 0;
+  node("h1", book.title, article);
+  node("p", book.authors.join(" / "), article, "credits");
+  if (!book.chapters.length) {
+    node("p", "暂无正文。请前往正文校对，运行 OCR 或录入文字。", article);
+    return;
+  }
+  const refs = new Map();
+  for (const ref of proof.links) {
+    const key = [ref.chapter, ref.paragraph, ref.segment].join("/");
+    if (!refs.has(key)) refs.set(key, []);
+    refs.get(key).push(ref);
+  }
+  for (const chapter of book.chapters) {
+    node("h2", chapter.title, article);
+    const seen = new Set();
+    chapter.paragraphs.forEach((para, i) => {
+      const line = node("p", "", article);
+      para.forEach((seg, j) => {
+        if (!seen.has(seg.part)) {
+          const author = chapter.parts.find((p) => p.id === seg.part).author;
+          node("small", author, line, "signature");
+          seen.add(seg.part);
+        }
+        const chars = Array.from(seg.text);
+        for (const ref of refs.get([chapter.id, i, j].join("/")) || []) {
+          const span = node("span", chars.slice(ref.start, ref.end).join(""), line);
+          span.title = "点击回到原稿校对";
+          span.onclick = () => {
+            displayMode("proof");
+            renderProof();
+            sizePaper();
+            focusSource(ref.source_id, true);
+          };
+        }
+      });
+      if (chapter.sceneBreaks?.includes(i)) node("hr", "", article);
+    });
+  }
+}
+$("bamboo").onclick = () =>
+  run(async () => {
+    await flushEdits();
+    const { book, rows } = await request("api/manuscript");
+    if (!book.chapters.length) throw Error("请先在正文校对中运行 OCR 或填写正文");
+    const missing = rows.filter((r) => !r.text && r.before !== "skip").length;
+    if (missing && !confirm("有 " + missing + " 个空白区域不会写入正文，仍要下载吗？")) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(book, null, 2)], { type: "application/json" }));
+    a.download = book.id + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  });

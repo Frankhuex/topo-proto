@@ -30,7 +30,7 @@
 2. **混合精度自动兼容**：统一调用 `utils.resource_guard.get_amp_dtype()`，严禁硬编码 `bfloat16`（保障 V100 兼容）。
 3. **杜绝双框架常驻抢显存**：OCR 文本行检测（`rapidocr-onnxruntime`）一律在 **CPU** 离线运行并缓存到 `data/cache/`；Web 服务编码完必须调用 `encoder.unload()` / `release_gpu_memory()`（当前 HITL 空闲显存实测仅 **~267 MiB / 16376 MiB**）。
 4. **CPU 礼貌限流**：`OMP_NUM_THREADS=4`，PyTorch `DataLoader` 默认 `num_workers=4`（硬上限 `<= 6`）。
-5. **目录与网络隔离**：个人主目录保持 `chmod 700 ~`；主项目 `app/config.py` 严格只绑定 **`127.0.0.1:18600`**（拒绝 `0.0.0.0`）。临时外部展示通过仓库外 `/home/frank/fyp/core-playground/server.py`（监听 `32000`）以 `/hitl/*` 反向代理至 `127.0.0.1:18600`。
+5. **目录与网络隔离**：个人主目录保持 `chmod 700 ~`。展厅独立运行在 32000，主项目启动脚本显式开放 32001，无鉴权。两个服务不做反向代理。
 6. **Git 与隐私隔离**：
    - 使用 `uv` 管理 Python 3.11 环境（无 conda），提交代码须保持 `pyproject.toml` 与 `uv.lock` 同步；
    - SSH 推送走 `~/.ssh/frank_gh`（已配置在本地仓库 `core.sshCommand`）；
@@ -49,7 +49,7 @@
 | **Step 3：Baseline 1** | ✅ 已合入 `main` | PR #2 (`d6ed9dc`) | 纯 CPU RapidOCR PP-OCRv4 DBNet 旋转文本行检测 + JSON 缓存 + 透视拉直（`H=64`）+ 重叠滑窗（`W=256, S=64`）+ 冻结 ImageNet `ConvNeXt-Tiny` + 步长计票互斥 `AuthorSpan` 原图逆映射渲染。 |
 | **Step 4a：解耦风格编码器 & `core/` v0.2** | ✅ 已合入 `main` | PR #3 (`a52fe2f`, `e2b44d1`) | ① 修复 `shengwu_p39` 第 2 行漏检（`det_box_thresh=0.30, det_limit_side_len=1600`，22→24 行）；<br>② 下载并解析官方 **CASIA-HWDB 2.0**（336 训练作者 16,304 行 / 83 未见零样本测试作者 4,122 行）；<br>③ 实现 7 重现实笔记本解耦数据增强（横格/点状线、铅笔-水笔墨水深度、纸底光照、透墨、形态学笔画粗细、低清降采样、微旋转）；<br>④ 在 A4000 训练 `ConvNeXt-Tiny + GeM2d + 512-D Sub-Center ArcFace (K=2)`（15 Epochs，4m22s），零样本未见作者 **ROC-AUC `0.6262 → 0.9744`**、**EER `40.15% → 7.87%`**、**余弦分离间隔 `0.0257 → +0.5335`（20.8×）**；<br>⑤ 将 `core/` 升级为 **Two-Stage `Segment-then-Route`（前缀和 $O(D)$ 球面余弦方差精确 DP 变点切分 + 70% 截尾鲁棒段池化）**：`vx1_p1` 从 40 块彩虹碎片降为 24 块干净整段（4 种笔迹精准分离），同时完整保住 `shengwu_p39` 单行作者 `"什么道夫计划..."`。 |
 | **论文文献与引用库** | ✅ 已合入 `main` | `f06171b`, `4a00524` | 沉淀 2020–2026 四大领域文献调研（ICDAR / CVPR 2026 TALON / PACO / DURA / ECCV 2024 DEAN / NeurIPS QueST / CVF RoboSegNet / arXiv:2612.04190）、4 大 Research Gaps、4 套标准实验协议与完整 `references.bib`。 |
-| **Step 4b：HITL 标注工作台 & 量化评测** | 🟡 待合入 PR | `feat/step4b-hitl-ui` (`f61aef2` → `a84cfb7`) | ① FastAPI + 原生点击式 SVG 多边形标注工作台（`127.0.0.1:18600`），支持点击任意彩框改标/新建作者、一键合并作者、自定义中文昵称、实时 `<50ms` 调参重路由、上传新页；<br>② 30 步 **Undo 撤销栈 + `Ctrl+Z`**；<br>③ **客户端便携式 `.topo.zip` 工程管理**（导出含 `project.json + embeddings.npz + images/*`；加载零 GPU 秒开；新建项目支持上传参考 `.zip` 复用老作者原型与昵称，或空库冷启动）；<br>④ 导出 MLLM 结构化 `[Author_ID, BBox, Text]` JSON（可选 CPU OCR 识别）与 1 键保存评测真值 `ground_truth.json`；<br>⑤ 实现标准多作者评测指标 `adapters/handwriting/metrics.py`（ARI / NMI / Hungarian Acc / DiR / $K$ 误差）与三代消融评测脚本 `scripts/evaluate_ablation.py`；<br>⑥ **19/19 单元测试全绿**。 |
+| **Step 4b：HITL 标注工作台 & 量化评测** | 🟡 待合入 PR | `feat/step4b-hitl-ui` (`f61aef2` → `a84cfb7`) | ① FastAPI + 原生点击式 SVG 多边形标注工作台（`0.0.0.0:32001`），支持点击任意彩框改标/新建作者、一键合并作者、自定义中文昵称、实时 `<50ms` 调参重路由、上传新页；<br>② 30 步 **Undo 撤销栈 + `Ctrl+Z`**；<br>③ **客户端便携式 `.topo.zip` 工程管理**（导出含 `project.json + embeddings.npz + images/*`；加载零 GPU 秒开；新建项目支持上传参考 `.zip` 复用老作者原型与昵称，或空库冷启动）；<br>④ 导出 MLLM 结构化 `[Author_ID, BBox, Text]` JSON（可选 CPU OCR 识别）与 1 键保存评测真值 `ground_truth.json`；<br>⑤ 实现标准多作者评测指标 `adapters/handwriting/metrics.py`（ARI / NMI / Hungarian Acc / DiR / $K$ 误差）与三代消融评测脚本 `scripts/evaluate_ablation.py`；<br>⑥ **19/19 单元测试全绿**。 |
 
 ### 3.2 关键文件与脚本速查表
 | 路径 | 作用与运行方式 |
@@ -63,9 +63,9 @@
 | `scripts/02_train_style_encoder.sh` | 训练 `ConvNeXt-Tiny + GeM + Sub-Center ArcFace`（支持 `EPOCHS`/`BATCH_SIZE`/`VRAM_FRACTION`） |
 | `scripts/03_run_baseline1.sh` | 运行免训练 Baseline 1 输出至 `outputs/baseline1/` |
 | `scripts/04_run_step4a_inference.sh` | 运行微调编码器 + `Segment-then-Route` 输出至 `outputs/step4a/` |
-| `scripts/05_launch_hitl_ui.sh` | 在 `127.0.0.1:18600` 启动 HITL 交互标注工作台 |
+| `scripts/05_launch_hitl_ui.sh` | 在 `0.0.0.0:32001` 启动 HITL 交互标注工作台 |
 | `scripts/06_run_ablation_eval.sh` | 基于 `data/golden_novel/ground_truth.json` 跑三代量化消融表 |
-| `/home/frank/fyp/core-playground/server.py` | **仓库外** 32000 端口综合展示与教学网关（`/` 入门 PPT、`/baseline1`、`/step4a` 含实时监控、`/course2` 进阶算法课、`/literature` 文献报告、`/hitl/` 反向代理直通 `127.0.0.1:18600`） |
+| `/home/frank/fyp/core-playground/server.py` | **仓库外** 32000 端口综合展示与教学网关（`/` 入门 PPT、`/baseline1`、`/step4a` 含实时监控、`/course2` 进阶算法课、`/literature` 文献报告） |
 
 ---
 
@@ -74,18 +74,18 @@
 1. **双页拼图手稿尚未支持**：`detector.py` 目前按整图 `y` 坐标排序，若直接传入左右双页合拍横图，会出现 `左1→右1→左2→右2` 的之字形乱序并打爆 DP 切分。**解法**：在 `detector.py` 入口增加 `split_double_page()`（宽高比 `>1.15` 且中缝投影谷值切分为 `_L` / `_R` 两页依次送入流水线）。
 2. **重度涂黑划掉行离群**：如 `vx1_p1` 第 22 行大面积横线涂黑，在训练集（CASIA-HWDB 2.0 干净抄写）中从未出现，容易被单独切成 1 行新类（当前可用 HITL 1 次点击改标，或后续在 `augmentations.py` 加随机黑线涂改增强根治）。
 3. **低清扫描图**：`shengwu_p36~p38` 宽度仅 `~460px`，笔画细节较糊；若有高清原图直接覆盖 `data/golden_novel/` 并 `--force-redetect` 即可。
-4. **记忆库无服务端持久化**：设计上刻意采用**客户端 `.topo.zip` 便携工程**管理，进程重启后内存重置，用户通过导出/加载 `.topo.zip` 持久化。
+4. **工程持久化**。工作台支持公开工程库和本地 .topo.zip。线上数据保存在当前服务器的 data/cloud/，不提交到 Git。
 
 ---
 
 ## 5. 未来待办路线图（按优先级排序）
 
-### P0 · Step 4b 收尾与黄金集量化消融表（预计 0.5 小时）
+### P0 Step 4b 收尾与黄金集量化消融表（预计 0.5 小时）
 1. 在 GitHub 审核并合入 `feat/step4b-hitl-ui` PR，本地 `git checkout main && git pull`。
-2. 打开 `http://<IP>:32000/hitl/`，对 6 张黄金图花 1~2 分钟做少量人工合并/改标 → 点击 **「🎯 保存真值」** 生成 `data/golden_novel/ground_truth.json`。
+2. 在工作台校对 6 张黄金图后下载评测真值。先核对页面标识和评测输入完全一致，才可放入 data/golden_novel/ground_truth.json。非黄金集工程的真值需独立保管。
 3. 运行 `bash scripts/06_run_ablation_eval.sh`，产出正式的 **Baseline 1 vs. Step 4a-v1 vs. Step 4a-v2** 论文量化对比表（ARI / NMI / Hungarian Acc / DiR / $K$ 误差 / HITL 点击省力比），并将数据回填至 `doc/thesis_materials/methodology_and_findings.md` 与 32000 端口展厅。
 
-### P1 · Step 5：具身 VLA 跨模态迁移验证（核心论文拔高，占 20%，预计 1~2 天）
+### P1 Step 5：具身 VLA 跨模态迁移验证（核心论文拔高，占 20%，预计 1~2 天）
 - **核心硬约束**：**一行不改 `core/` 代码！**
 - **推荐轻量实验方案**（开新分支 `feat/step5-vla-transfer`）：
   1. 抽取轻量开源机器人操作多阶段轨迹视频（如 **LIBERO** 或 **BridgeData V2** 10~20 条多子技能操作视频，含“伸手 → 抓取 → 搬运 → 放入/倾倒”等阶段边界）；
@@ -93,8 +93,8 @@
   3. 评测并记录：**时序边界检测 F1 / IoU**、**技能聚类 ARI / NMI**、**未知新技能发现召回率**、以及 **CPU 实时推理延迟（ms/episode，证明可嵌入 10~50 Hz 具身控制环路）**；
   4. 将 DINOv2 / LIBERO 论文引用追加至 `doc/thesis_materials/references.bib`，并在 32000 端口追加 `/vla` 成果展示页。
 
-### P2 · 论文冲高分加餐（按时间充裕度选做）
-1. **双页手稿中缝自动拆分**：在 `adapters/handwriting/detector.py` 与 `/hitl/` 上传栏增加双页自动/勾选拆分（`_L` / `_R`）。
+### P2 论文冲高分加餐（按时间充裕度选做）
+1. **双页手稿中缝自动拆分**：在 `adapters/handwriting/detector.py` 与 工作台上传栏增加双页自动/勾选拆分（`_L` / `_R`）。
 2. **前沿 MLLM 同台对比实验（Protocol 3）**：挑选 3~5 页黄金图测试前沿云端 MLLM（如 GPT-6.3 Astra），从 **BBox 定位精度、跨页全局 ID 一致性、延迟（<0.1s 本地 vs 数秒云端）、成本/隐私、HITL 确定性编辑** 5 个维度做成论文对比表，凸显 `TopoProto` 作为“外挂海马体 / MLLM 身份感知前置中间件”的不可替代性。
 3. **编码器二期强化（可用学校 NTU TC1 V100 32GB 跑）**：在 `augmentations.py` 加入随机黑线涂改划掉增强（Random Strikethrough），并合并 `HWDB 2.0 + 2.1 + 2.2`（扩至 ~1,020 位作者），进一步把零样本 EER 从 `7.87%` 压低至 `< 4%`。
 
@@ -114,10 +114,36 @@
    - 每新增算法模块、实验结果或失败分析 → 同步更新 `doc/thesis_materials/methodology_and_findings.md`；
    - 每引入新论文、数据集或开源库 → 同步更新 `doc/thesis_materials/references.bib`、`literature_review.md` 与 `README.md`；
    - 新增可运行流程 → 配套编号清晰的 `scripts/0X_*.sh` 并在 `README.md` 登记。
-6. **快速重启 32000 与 18600 服务命令**：
+6. **快速重启 32000 与 32001 服务命令**：
    ```bash
-   # 1. 启动主项目 HITL 工作台 (127.0.0.1:18600)
+   # 1. 启动主项目 HITL 工作台 (0.0.0.0:32001)
    cd /home/frank/fyp/topo-proto && bash scripts/05_launch_hitl_ui.sh &
-   # 2. 启动 32000 端口教学展厅与 /hitl/* 反代网关
+   # 2. 启动 32000 端口教学展厅
    /home/frank/fyp/topo-proto/.venv/bin/python /home/frank/fyp/core-playground/server.py &
    ```
+
+## 7. Step 4c 工作台增量（2026-12-23）
+
+- 在 Step 4b 上完成 4c.1、4c.2、4c.3 和 4c.6。前端入口为 `app/static/index.html`，交互与样式分别位于 `studio.js`、`studio.css`，均通过相对路径加载资源。产品文案不使用间隔号。
+- 双击图片名或按 F2 改名，回车保存，Esc 取消。上传使用独立存储键。旧工程未指定显示名时回退到原页面名，评测继续使用稳定的页面标识。
+- 选中文字框后可切分并指定右段作者，或选择左、右边界拖动调整。方向键微调，Enter 确认，Esc 取消。局部合并可保留任一侧作者。全局合并单独放在作者栏。Ctrl+Z 撤销，Ctrl+S 下载工程。
+- 行内编辑以拉直后的行坐标为准。工程 v1 增加可选的 display_name 和 edited_lines，已编辑行在后续页联动重算时保留。工作台已改用下方按范围重跑的接口。旧版 /api/reroute 仍为全局重置接口。4c.5 双页拆分未实施。
+
+- 识别设置默认仅重跑当前图片，支持当前及后续、全部图片。默认锁定人工改标或调过边界的整行。取消保留仅清除范围内的手工修正。重跑使用缓存特征，整个操作支持一次撤销。工程包含可选的页级 routing_params，恢复默认参数仅回填工程默认值，需点击重新识别生效。
+- 图片使用内容版本地址和浏览器私有缓存，最多预解码下一张。切页仍请求最新标注，避免展示过期的作者与边界。
+
+## 8. 公开工程库与访客提示
+
+- 入口为主项目 `http://服务器IP:32001/`，无需登录。新建并公开或手动保存到云端后，所有能访问该入口的人都能打开、修改、下载完整工程，包括原图、作者姓名和特征。导入本地工程需另行确认公开保存。没有自动保存，离开前请按 Ctrl+S。
+- 服务端使用 `data/cloud/projects.sqlite3` 持久化完整工程包，每个工程保留最近 5 个版本。需要独立备份时下载工程包或使用 SQLite 备份。旧版本可以从列表下载后重新导入。工程库不随 Git 同步。
+- 每个编辑标签页独立打开一个工作副本，不实时合并内容。多人同时修改时，旧版本提交会被拒绝，使用导出菜单另存副本。离开编辑页、重启或会话过期会清除未保存的修改与撤销栈。
+- 名单按编辑会话统计，昵称由浏览器本地保存。每 10 秒刷新，超过 55 秒无心跳视为离线。重名访问者会出现短标记。使用单个应用进程维护在线状态与编辑副本。
+- 公开工作台下载评测真值到访客本地，不再写入共享黄金集目录。历史黄金集文件仍需人工核对。
+
+## Step 4d 初版交接（2026-12-23）
+
+在 feat/step4c-studio 上接入正文校对、规则排版和 BambooPress 导出。app/manuscript.py 负责识别、排版与来源映射。GET /api/manuscript 返回工作区校对数据，POST 同路径批量更新，POST /api/manuscript/ocr 识别缺失区域或指定页。仍需保存云端工程才会建立新版本。
+
+工程 ZIP 中 proofreading.json 保存机器原文及校对记录，source_map.json 将正文映射回区域，books/<id>.json 用于阅读。区域键依赖页 ID、图像摘要、行号和区间，调整边界后旧记录不会自动套到新区间。链接的 start/end 是段内对应 segment 的 Unicode 码点偏移，左闭右开。
+
+《道夫》v2 为自动结果，《道夫（视觉校对版）》v1 为独立副本。原始备份位于本机 outputs/4d/original.zip。请勿重跑该目录的制备脚本，以免覆盖工程或重复创建副本。后续优先核实副本中 17 条待核备注。

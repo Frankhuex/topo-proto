@@ -72,3 +72,13 @@ For each discovered segment $S_m = [s_m, s_{m+1})$:
 1. **Heavy Strikethrough / Crossed-Out Lines**: On `vx1_p1` line 22 (heavily scribbled out), the dense black bar creates an out-of-distribution visual texture that forms a 1-line outlier segment; solvable via synthetic strikethrough augmentation in training and 1-click HITL merging in Step 4b.
 2. **Dataset Scale**: Current encoder used only `HWDB 2.0` (336 writers); scaling to `HWDB 2.0 + 2.1 + 2.2` (~1,020 writers) on NTU CCDS TC1 (V100 32GB) will further reduce single-window EER.
 3. **Quantitative Page-Level Benchmark**: Next step adds lightweight human ground-truth annotations on `golden_novel/` to report exact page-level ARI, NMI, and HITL click-reduction metrics (including direct comparison against frontier MLLMs such as GPT-6.3 Astra on accuracy, latency, privacy, and cost).
+
+### Step 4c 人工校正行内作者边界
+
+在透视拉直后的文本行上共享相邻作者区间的端点。交互时将指针投影到选区中轴，按相对位置换算回行内坐标，再通过行四边形的上下边插值绘制结果。移动、切分和局部合并均在同一行内完成，保留区间外端点。真值与结构化导出读取校正后的区间。切分时若创建新作者，优先聚合中心位于右段的已有窗口，极短片段回退至重叠最大的窗口，可能混入相邻笔迹。正式评测前需人工复核。人工操作计数包括边界编辑，不包括图片或作者改名。
+
+## 手写接龙正文重建初试（2026-12-23）
+
+将作者区间对应的多边形矫正到 48 像素高，用 RapidOCR 在 CPU 上逐区识别。按页序、行号和区间起点排序，同一行的不同作者片段保留独立归属。按页估计左右边界与中位行高，结合缩进、行距、上一行余白及句末标点推断段落。人工指定的连接方式优先于规则。作者切换与段落切换可以独立发生。
+
+《道夫》6 页共 131 个区域，自动版生成 73 段，视觉校对副本生成 71 段并标记 6 处场景分隔。两版保留相同的机器原文。尚有 17 个区域需要复核，这次试用仅验证流程，不能据此估计识别准确率或断段准确率。
