@@ -17,12 +17,22 @@ from fastapi import Depends, Request, FastAPI, File, Form, HTTPException, Query,
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from app import manuscript
+from app import manuscript, writer_memory as wm
 from app.cloud import Editors, ProjectStore, Workspace
 from app.config import load_app_config
 from app.session import HITLSession
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class ConfirmWriter(BaseModel):
+    span_idx: int | None = Field(default=None, ge=0)
+    value: bool = True
+
+
+class RebuildMemory(BaseModel):
+    preview: bool = True
+    reroute: bool = False
 
 
 class OCRRequest(BaseModel):
@@ -99,6 +109,11 @@ class BoundaryEdit(BaseModel):
     x: float | None = None
     keep: Literal["left", "right"] = "left"
     target_author_id: int | None = None
+
+
+class AuthorColorRequest(BaseModel):
+    author_id: int
+    color: str | None = Field(pattern="^#[a-fA-F0-9]{6}$")
 
 
 class RenameRequest(BaseModel):
@@ -281,6 +296,31 @@ def create_app(
         )
         return sess.serialize_state()
 
+    @app.post("/api/pages/{page_id}/confirm")
+    def confirm_writer(page_id: str, req: ConfirmWriter, sess: HITLSession = Depends(current_session)):
+        if page_id not in sess.pages:
+            raise HTTPException(404, "图片不存在")
+        try:
+            wm.confirm(sess, page_id, req.span_idx, req.value)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"state": sess.serialize_state(), "page": sess.serialize_page(page_id)}
+
+    @app.post("/api/pages/{page_id}/delete")
+    def delete_page(page_id: str, req: RebuildMemory, sess: HITLSession = Depends(current_session)):
+        if page_id not in sess.pages:
+            raise HTTPException(404, "图片不存在或已删除")
+        report = wm.rebuild(sess, remove_id=page_id, **req.model_dump())
+        return {"report": report, "state": sess.serialize_state()}
+
+    @app.post("/api/memory/rebuild")
+    def rebuild_memory(req: RebuildMemory, sess: HITLSession = Depends(current_session)):
+        try:
+            report = wm.rebuild(sess, reroute=req.reroute, preview=req.preview)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"report": report, "state": sess.serialize_state()}
+
     @app.post("/api/feedback/merge")
     def merge_authors(req: MergeRequest, sess: HITLSession = Depends(current_session)) -> dict[str, Any]:
         try:
@@ -314,6 +354,14 @@ def create_app(
             "page": sess.serialize_page(req.page_id),
         }
 
+    @app.post("/api/authors/color")
+    def change_color(req: AuthorColorRequest, sess: HITLSession = Depends(current_session)):
+        try:
+            sess.set_author_color(req.author_id, req.color)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return sess.serialize_state()
+
     @app.post("/api/authors/rename")
     def rename_author(req: RenameRequest, sess: HITLSession = Depends(current_session)) -> dict[str, Any]:
         sess.rename_author(req.author_id, req.name)
@@ -337,13 +385,13 @@ def create_app(
 
     @app.post("/api/manuscript")
     def update_text(req: ProofRequest, sess: HITLSession = Depends(current_session)):
-        keys = {key for _, _, key in manuscript.sources(sess)}
+        keys = {key: pg["page_id"] for pg, _, key in manuscript.sources(sess)}
         if req.edits.keys() - keys:
             raise HTTPException(409, "作者边界已变化，请重新加载校对内容")
         sess._push_undo_snapshot()
         sess.book_id, sess.book_title = req.book_id, req.title.strip()
         for key, edit in req.edits.items():
-            sess.transcript[key] = dict(sess.transcript.get(key, {}), edit=edit.model_dump(exclude_none=True))
+            sess.transcript[key] = dict(sess.transcript.get(key, {}), page_id=keys[key], edit=edit.model_dump(exclude_none=True))
         return proof_data(sess)
 
     @app.get("/api/export/mllm")

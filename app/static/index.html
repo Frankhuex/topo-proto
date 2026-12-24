@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TopoProto 手写标注工作台</title>
-    <link rel="stylesheet" href="studio.css?v=7" />
-    <script defer src="studio.js?v=8"></script>
+    <link rel="stylesheet" href="studio.css?v=11" />
+    <script defer src="studio.js?v=11"></script>
   </head>
   <body>
     <header>
@@ -67,7 +67,7 @@
         </h2>
         <input type="file" id="upload" accept="image/*" multiple hidden />
         <div id="pages"></div>
-        <small>双击名称或按 F2 重命名</small>
+        <small>双击名称重命名，右键可删除</small>
       </aside>
       <section>
         <nav>
@@ -86,7 +86,12 @@
       </section>
       <aside id="right">
         <div id="selection"></div>
-        <h2>作者 <small id="total"></small></h2>
+        <h2>作者 <small id="total"></small><i></i><small>点色块换色</small></h2>
+        <div id="memorySummary"></div>
+        <div class="memoryTools">
+          <button id="confirmPage">确认整页作者</button>
+          <button id="openMemory">重建作者库</button>
+        </div>
         <div id="authors"></div>
         <details>
           <summary>合并项目中的作者</summary>
@@ -174,6 +179,42 @@
       </div>
       <div id="reading" hidden><article id="novel"></article></div>
     </main>
+    <dialog id="colorDialog" aria-labelledby="colorTitle">
+      <h2 id="colorTitle"></h2>
+      <div id="colorSample">手写文字标注预览</div>
+      <div id="colorPresets"></div>
+      <label id="colorFields">自定义
+        <input type="color" id="colorPicker" aria-label="选择颜色" />
+        <input id="colorCode" aria-label="十六进制颜色" maxlength="7" spellcheck="false" />
+      </label>
+      <small id="colorHint" aria-live="polite"></small>
+      <div class="memoryTools">
+        <button id="autoColor">恢复自动</button><i></i>
+        <button data-close>取消</button>
+        <button id="saveColor" class="primary">应用颜色</button>
+      </div>
+    </dialog>
+    <dialog id="deleteDialog" aria-labelledby="deleteTitle">
+      <h2 id="deleteTitle"></h2>
+      <p id="deleteDetails"></p>
+      <label>删除后如何处理其他页
+        <select id="deleteMode">
+          <option value="keep">保留现有标注，只重建作者库</option>
+          <option value="reroute">重建作者库，重新识别未锁定行</option>
+        </select>
+      </label>
+      <p id="deleteReport" aria-live="polite"></p>
+      <small>参考库保留。可在当前工作区撤销，保存到云端后其他人才能看到修改。</small>
+      <div class="memoryTools"><button data-close autofocus>取消</button><button id="deleteApply" disabled>确认删除</button></div>
+    </dialog>
+    <dialog id="memoryDialog">
+      <h2>重建作者库</h2>
+      <p>按现有标注重新计算笔迹，保留参考作者，移除没有区域的非参考作者。已有可用确认样本的作者不再吸收自动标注。</p>
+      <label><input type="checkbox" id="predictAgain" /> 用确认样本和参考库重新识别未锁定的行</label>
+      <p id="memoryReport" aria-live="polite"></p>
+      <small>重跑改变分界时，原有校对文字可能无法匹配。可撤销，保存后才写入云端。</small>
+      <div class="memoryTools"><button data-close>取消</button><button class="primary" id="applyMemory">应用重建</button></div>
+    </dialog>
     <dialog id="create">
       <form id="form">
         <h2>新建工程</h2>

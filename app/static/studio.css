@@ -204,8 +204,8 @@ nav button {
 }
 polygon {
   cursor: pointer;
-  fill-opacity: 0.15;
-  stroke-width: 1;
+  fill-opacity: 0.19;
+  stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 polygon:hover,
@@ -236,7 +236,8 @@ footer {
   border-radius: 50%;
   flex: none;
 }
-.row button:first-of-type {
+.row button:first-of-type,
+.row .authorLabel {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -849,4 +850,120 @@ main.proof polygon:hover {
 }
 .proofRow .row input[type="checkbox"] {
   width: auto;
+}
+#memorySummary,
+#memoryDialog small {
+  font-size: 12px;
+  color: #526876;
+}
+.memoryTools {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+  flex-wrap: wrap;
+}
+#memoryDialog {
+  max-width: min(440px, 90vw);
+  line-height: 1.65;
+}
+#memoryReport {
+  background: #e8f6f1;
+  padding: 12px;
+  border-radius: 8px;
+}
+#memoryDialog label {
+  display: block;
+}
+#memoryDialog input[type="checkbox"] {
+  width: auto;
+}
+polygon.verified {
+  stroke-dasharray: 6 3;
+}
+.page .removePage {
+  font-size: 18px;
+  color: #726c6c;
+  padding: 5px 8px;
+}
+.page .removePage:hover {
+  color: #a32924;
+  background: #ffebe7;
+}
+#deleteDialog {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#deleteDialog label {
+  display: block;
+}
+#deleteMode {
+  margin-top: 6px;
+}
+#deleteReport {
+  background: #f3f6f7;
+  padding: 10px;
+  border-radius: 6px;
+}
+#deleteApply {
+  background: #aa3026;
+  color: white;
+}
+#deleteDialog .memoryTools {
+  justify-content: flex-end;
+}
+#authors .authorSwatch {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid white;
+  box-shadow: 0 0 0 1px #0003;
+  border-radius: 50%;
+}
+#authors .authorSwatch:hover {
+  outline: 2px solid #5a706d;
+}
+#colorTitle {
+  overflow-wrap: anywhere;
+}
+#colorSample {
+  padding: 12px;
+  text-align: center;
+  border: 2px solid;
+  border-radius: 6px;
+  color: #202020;
+}
+#colorPresets {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+  margin: 18px 3px;
+}
+#colorPresets button {
+  height: 32px;
+  border: 0;
+}
+#colorPresets button[aria-pressed="true"] {
+  outline: 2px solid #152e36;
+  outline-offset: 2px;
+}
+#colorFields {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#colorPicker {
+  width: 54px;
+  height: 34px;
+  cursor: pointer;
+  border: 1px solid var(--edge);
+  background: white;
+}
+#colorCode {
+  width: 105px;
+  font-family: monospace;
+}
+#colorHint {
+  display: block;
+  margin: 10px 0 18px;
 }

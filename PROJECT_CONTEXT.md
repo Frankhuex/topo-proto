@@ -3,6 +3,8 @@
 > **Full Handover Guide & Future Roadmap**: See [`doc/HANDOVER_GUIDE.md`](doc/HANDOVER_GUIDE.md)  
 > **Thesis Materials Archive**: [`doc/thesis_materials/methodology_and_findings.md`](doc/thesis_materials/methodology_and_findings.md), [`literature_review.md`](doc/thesis_materials/literature_review.md), [`references.bib`](doc/thesis_materials/references.bib)
 
+> [Step 4e.2 segmentation findings, frozen results and next validation](doc/thesis_materials/step4e2/README.md) (2026-12-24)
+
 ## 1. Project Origin & Core Goal
 - **Real-world pain point**: Automated multi-author handwriting attribution and region localization for multi-page scanned high school handwritten relay novels (including **mid-line author switches**).
 - **Functional objective**: Automatically localize text regions, track known authors across pages, dynamically discover unseen writers ($K \to K+1$), support interactive Human-in-the-Loop (HITL) correction with client-side portable `.topo.zip` project management & reference-prototype reuse, and export structured `[Author_ID, BBox, Text]` JSON for downstream MLLMs.

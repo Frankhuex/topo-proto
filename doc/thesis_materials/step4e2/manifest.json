@@ -1,0 +1,34 @@
+{
+  "数学2-v7": {
+    "sha256": "3647b936eb1e951f7ca14c81b2eb683c3a9c2f4df4ca715ed44e5fdef4ca9610",
+    "encoder": "trained:convnext_tiny_arcface_best.pt",
+    "pages": 4,
+    "windows": 920,
+    "regions": 93,
+    "print_regions": 0
+  },
+  "生物节选-v3": {
+    "sha256": "84742e152703fda2944f57e5a6992f0e118a0b5d08a5f73b6231b4a07336eb2b",
+    "encoder": "trained:convnext_tiny_arcface_best.pt",
+    "pages": 5,
+    "windows": 726,
+    "regions": 124,
+    "print_regions": 1
+  },
+  "薇茜-v2": {
+    "sha256": "ac0bc4dc93be27b903f60ac1c8da9cc18b2b9430bb4f60bae1bdf6aace588be5",
+    "encoder": "trained:convnext_tiny_arcface_best.pt",
+    "pages": 1,
+    "windows": 188,
+    "regions": 24,
+    "print_regions": 3
+  },
+  "道夫-v2": {
+    "sha256": "bfca9a5823d4901fabb18f51f8f848fd60a6a382e80bfe73d1c411d700ef292d",
+    "encoder": "trained:convnext_tiny_arcface_best.pt",
+    "pages": 6,
+    "windows": 1043,
+    "regions": 131,
+    "print_regions": 0
+  }
+}

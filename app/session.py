@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from app import manuscript
+from app import author_colors, manuscript, writer_memory as wm
 
 import cv2
 import numpy as np
@@ -44,24 +44,16 @@ from adapters.handwriting.schemas import (
 )
 from adapters.handwriting.style_model import TrainedStyleEncoder
 from adapters.handwriting.visualizer import (
-    AUTHOR_PALETTE_RGB,
     _interpolate_span_quad,
 )
 from core import (
     DynamicPrototypeMemory,
-    FeedbackEvent,
     SpatioTemporalPrototypeRouter,
     TokenBatch,
-    robust_segment_embedding,
 )
 from utils.resource_guard import configure_runtime
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
-
-
-def author_color_hex(author_id: int) -> str:
-    r, g, b = AUTHOR_PALETTE_RGB[author_id % len(AUTHOR_PALETTE_RGB)]
-    return f"#{r:02x}{g:02x}{b:02x}"
 
 
 @dataclass
@@ -127,6 +119,9 @@ class HITLSession:
         self.pages: dict[str, PageState] = {}
         self.page_order: list[str] = []
         self.author_names: dict[int, str] = {}
+        self.author_colors: dict[int, str] = {}
+        self.custom_colors: set[int] = set()
+        self.writer_samples = None
         self.transcript = {}
         self.book_title = self.book_id = ""
         self.feedback_log: list[dict[str, Any]] = []
@@ -240,9 +235,12 @@ class HITLSession:
 
         self.pages.clear()
         self.page_order.clear()
+        self.writer_samples = None
         self.transcript.clear()
         self.book_title = self.book_id = ""
         self.author_names.clear()
+        self.author_colors.clear()
+        self.custom_colors.clear()
         self.feedback_log.clear()
 
         for path in image_paths:
@@ -283,6 +281,7 @@ class HITLSession:
         del detector
 
         pid = det_res.page_id
+        previous_encoder = self.encoder_label
         embs = self._extract_features_and_unload({pid: crops})[pid]
 
         state = PageState(
@@ -296,11 +295,18 @@ class HITLSession:
             embeddings=embs,
             line_widths=lw_map,
         )
+        self._push_undo_snapshot()
+        self._undo_stack[-1]["encoder"] = previous_encoder
         self.pages[pid] = state
         if pid not in self.page_order:
             self.page_order.append(pid)
 
-        self._route_single_page(state, update_memory=True)
+        try:
+            self.pages.update(wm.predict(self, [pid], self.router.memory))
+            wm.replay(self)
+        except Exception:
+            self.undo_last_action()
+            raise
         return pid
 
     def _route_single_page(
@@ -358,38 +364,16 @@ class HITLSession:
         targets = {"page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
         params = dict(routing_mode=routing_mode, novelty_threshold=novelty_threshold,
                       switch_penalty=switch_penalty, min_segment_len=min_segment_len)
-        trial = self._build_router(seed_memory=copy.deepcopy(self.router.memory))
-        for key, value in params.items():
-            setattr(trial, key, value)
-        pending = {}
-        for pid in targets:
-            st = copy.copy(self.pages[pid])
-            st.routing_params = params.copy()
-            if not preserve:
-                st.edited_lines = set()
-                st.manual_overrides = {}
-            self._route_single_page(st, router=trial)
-            pending[pid] = st
-
-        # Do not count an existing writer's samples again on each rerun. Publish
-        # only new identities still visible after restoring manually edited lines.
-        existing = set(self.router.memory.class_ids)
-        used = {sp.author_id for st in pending.values() for sp in st.spans}
-        novel = sorted((used - existing) & set(trial.memory.class_ids))
-        if novel:
-            memory = copy.deepcopy(self.router.memory)
-            mapping = {}
-            for cid in novel:
-                vectors = [p.vector for p in trial.memory.get_prototypes(cid)]
-                mapping[cid] = memory.create_class(np.stack(vectors))
-            for st in pending.values():
-                for sp in st.spans:
-                    sp.author_id = mapping.get(sp.author_id, sp.author_id)
-                st.labels = np.asarray([mapping.get(int(cid), cid) for cid in st.labels], dtype=np.int64)
+        base = self.router.memory
+        if not preserve:
+            # Discard samples from lines about to be reset before predicting them.
+            subset = copy.copy(self)
+            subset.page_order = [pid for pid in self.page_order if pid not in targets]
+            base, _ = wm.build(subset, clean=True)
+        pending = wm.predict(self, targets, base, params, preserve)
         self._push_undo_snapshot()
-        if novel:
-            self.router.memory = memory
         self.pages.update(pending)
+        wm.replay(self)
 
     def reroute_all(
         self,
@@ -409,6 +393,7 @@ class HITLSession:
         if min_segment_len is not None:
             self.min_segment_len = max(1, int(min_segment_len))
 
+        self.writer_samples = None
         self.router = self._build_router()
         if reset_feedback:
             self.feedback_log.clear()
@@ -428,6 +413,13 @@ class HITLSession:
         """Save lightweight deep copy of memory + per-page labels/spans before a HITL edit."""
         snap = {
             "memory": copy.deepcopy(self.router.memory),
+            "writer_samples": self.writer_samples,
+            "seed": self._seed_memory_dict,
+            "seed_names": self._seed_author_names.copy(),
+            "colors": self.author_colors.copy(),
+            "custom_colors": self.custom_colors.copy(),
+            "page_order": self.page_order.copy(),
+            "encoder": self.encoder_label,
             "author_names": copy.deepcopy(self.author_names),
             "feedback_log": copy.deepcopy(self.feedback_log),
             "transcript": self.transcript.copy(),
@@ -455,7 +447,18 @@ class HITLSession:
             return {"undone": False, "remaining": 0}
         snap = self._undo_stack.pop()
         self.router.memory = snap["memory"]
+        self.writer_samples = snap["writer_samples"]
+        self._seed_memory_dict = snap["seed"]
+        self._seed_author_names = snap["seed_names"]
+        self.encoder_label = snap["encoder"]
+        self.page_order = snap["page_order"]
+        if "removed_page" in snap:
+            pid, restored = snap["removed_page"]
+            self.pages[pid] = restored
+        self.pages = {pid: self.pages[pid] for pid in self.page_order}
         self.author_names = snap["author_names"]
+        self.author_colors = snap["colors"]
+        self.custom_colors = snap["custom_colors"]
         self.feedback_log = snap["feedback_log"]
         self.transcript = snap["transcript"]
         self.book_id, self.book_title = snap["book"]
@@ -475,15 +478,24 @@ class HITLSession:
         """HITL: Merge `source_id` into `target_id` across memory and all loaded pages."""
         if source_id == target_id:
             return {"changed": False}
+        if not {source_id, target_id} <= set(self.router.memory.class_ids):
+            raise KeyError("作者不存在")
         self._push_undo_snapshot()
-        self.router.apply_feedback(
-            FeedbackEvent(
-                action="merge",
-                source_class_id=source_id,
-                target_class_id=target_id,
-                note=f"UI merge A{source_id} -> A{target_id}",
-            )
-        )
+        if self._seed_memory_dict and str(source_id) in self._seed_memory_dict["classes"]:
+            seed = DynamicPrototypeMemory.from_dict(self._seed_memory_dict)
+            data = seed.to_dict()
+            if target_id in seed.class_ids:
+                seed.merge_classes(source_id, target_id)
+                data = seed.to_dict()
+            else:
+                items = data["classes"].pop(str(source_id))
+                for item in items:
+                    item["class_id"] = target_id
+                data["classes"][str(target_id)] = items
+            self._seed_memory_dict = data
+            self._seed_author_names.pop(source_id, None)
+            if target_id in self.author_names:
+                self._seed_author_names[target_id] = self.author_names[target_id]
         for st in self.pages.values():
             st.labels = np.where(st.labels == source_id, target_id, st.labels)
             for sp in st.spans:
@@ -492,10 +504,12 @@ class HITLSession:
             for k, v in list(st.manual_overrides.items()):
                 if v == source_id:
                     st.manual_overrides[k] = target_id
-            # Merge any newly adjacent spans with identical author_id
-            st.spans = self._merge_adjacent_same_author_spans(st.spans)
+            # Keep geometry stable so transcript links and confirmation scope survive.
+        wm.replay(self, drop=[source_id])
 
         self.author_names.pop(source_id, None)
+        self.author_colors.pop(source_id, None)
+        self.custom_colors.discard(source_id)
         entry = {
             "step": len(self.feedback_log) + 1,
             "action": "merge",
@@ -518,56 +532,25 @@ class HITLSession:
         st = self.pages[page_id]
         if not (0 <= span_idx < len(st.spans)):
             raise IndexError(f"span_idx {span_idx} out of range")
+        if not create_new and target_author_id not in self.router.memory.class_ids:
+            raise ValueError("目标作者不存在")
         self._push_undo_snapshot()
-
         sp = st.spans[span_idx]
         old_author = sp.author_id
-
-        # Collect all patch embeddings overlapping this span
-        patch_indices = [
-            i
-            for i, p in enumerate(st.patches)
-            if p.line_idx == sp.line_idx
-            and min(p.x_end, sp.x_end) > max(p.x_start, sp.x_start)
-        ]
-        if patch_indices:
-            span_embs = st.embeddings[patch_indices]
-            pooled = robust_segment_embedding(span_embs, keep_ratio=0.75)
-        else:
-            span_embs = np.zeros((0, 0), dtype=np.float32)
-            pooled = None
-
-        if create_new:
-            if pooled is None:
-                raise ValueError("Cannot create new author from empty span")
-            new_cid = self.router.memory.create_class(pooled)
-            dest_id = new_cid
-        else:
-            if target_author_id is None:
-                raise ValueError("target_author_id required when create_new=False")
-            dest_id = int(target_author_id)
-            if pooled is not None:
-                self.router.apply_feedback(
-                    FeedbackEvent(
-                        action="reassign",
-                        target_class_id=dest_id,
-                        embeddings=pooled[None, :],
-                        note=f"UI reassign {page_id} L{sp.line_idx} A{old_author}->A{dest_id}",
-                    )
-                )
-
+        dest_id = self.router.memory.to_dict()["next_class_id"] if create_new else int(target_author_id)
+        patch_indices = [i for i, p in enumerate(st.patches) if p.line_idx == sp.line_idx
+                         and sp.x_start <= (p.x_start + p.x_end) / 2 < sp.x_end]
         sp.author_id = dest_id
         sp.confidence = 1.0
         for idx in patch_indices:
             st.labels[idx] = dest_id
             st.confidences[idx] = 1.0
         st.manual_overrides[(sp.line_idx, round(sp.x_start, 1), round(sp.x_end, 1))] = dest_id
-        st.spans = self._merge_adjacent_same_author_spans(st.spans)
-
+        wm.replay(self)
         if propagate_downstream:
-            pos = self.page_order.index(page_id)
-            for next_pid in self.page_order[pos + 1 :]:
-                self._route_single_page(self.pages[next_pid], update_memory=False)
+            later = self.page_order[self.page_order.index(page_id) + 1:]
+            self.pages.update(wm.predict(self, later, self.router.memory))
+            wm.replay(self)
 
         entry = {
             "step": len(self.feedback_log) + 1,
@@ -596,7 +579,7 @@ class HITLSession:
         self, page_id: str, span_idx: int, action: str, x: float | None = None,
         keep: str = "left", target_author_id: int | None = None, create_new: bool = False,
     ) -> None:
-        """Edit one rectified line. Only a new author requires seeding a prototype."""
+        """Lock edited geometry and invalidate confirmations on changed regions."""
         page = self.pages[page_id]
         spans = page.spans
         if not 0 <= span_idx < len(spans):
@@ -624,25 +607,12 @@ class HITLSession:
             if x is None or not left.x_start + 1 <= x <= end - 1:
                 raise ValueError("分界线两侧至少保留一个像素")
             x = round(x, 1)
-        seed = None
-        if action == "split" and create_new:
-            # Prefer windows centered inside the new span, even for short segments.
-            candidates = [
-                (min(p.x_end, end) - max(p.x_start, x), i)
-                for i, p in enumerate(page.patches) if p.line_idx == line
-            ]
-            indices = [i for overlap, i in candidates if overlap > 0
-                       and x <= (page.patches[i].x_start + page.patches[i].x_end) / 2 <= end]
-            if not indices:
-                overlap, idx = max(candidates, default=(0, -1))
-                if overlap <= 0:
-                    raise ValueError("右段没有可用的笔迹特征")
-                indices = [idx]
-            seed = robust_segment_embedding(page.embeddings[indices], keep_ratio=0.75)
         self._push_undo_snapshot()
+        for part in (left, right):
+            page.manual_overrides.pop(wm.key(part), None)
         if action == "split":
-            if seed is not None:
-                right.author_id = self.router.memory.create_class(seed)
+            if create_new:
+                right.author_id = self.router.memory.to_dict()["next_class_id"]
             spans.insert(span_idx + 1, right)
         if action == "merge":
             if keep == "right":
@@ -654,9 +624,36 @@ class HITLSession:
             right.confidence = 1.0
         left.confidence = 1.0
         page.edited_lines.add(line)
-        page.manual_overrides = {k: v for k, v in page.manual_overrides.items() if k[0] != line}
+        for part in ([left] if action == "merge" else [left, right]):
+            if create_new and action == "split" and part is right:
+                page.manual_overrides[wm.key(part)] = part.author_id
+            for i, patch in enumerate(page.patches):
+                if patch.line_idx == line and part.x_start <= (patch.x_start + patch.x_end) / 2 < part.x_end:
+                    page.labels[i], page.confidences[i] = part.author_id, 1.0
+        wm.replay(self)
         self.feedback_log.append(dict(step=len(self.feedback_log) + 1, action=action,
                                       page_id=page_id, line_idx=line, timestamp=time.time()))
+
+    def set_author_color(self, author_id: int, color: str | None) -> None:
+        if author_id not in self.router.memory.class_ids:
+            raise ValueError("作者不存在")
+        if color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+            raise ValueError("颜色格式应为 #RRGGBB")
+        self._push_undo_snapshot()
+        if color is None:
+            self.author_colors.pop(author_id, None)
+            self.custom_colors.discard(author_id)
+        else:
+            self.author_colors[author_id] = color.lower()
+            self.custom_colors.add(author_id)
+        self._allocate_colors()
+
+    def _allocate_colors(self):
+        author_colors.allocate(self.author_colors, self.router.memory.class_ids)
+
+    def _load_colors(self, manifest):
+        self.author_colors = author_colors.read(manifest)
+        self.custom_colors = set(manifest.get("custom_colors", [])) & self.author_colors.keys()
 
     def rename_author(self, author_id: int, name: str) -> None:
         self._push_undo_snapshot()
@@ -666,35 +663,6 @@ class HITLSession:
         else:
             self.author_names.pop(int(author_id), None)
 
-    @staticmethod
-    def _merge_adjacent_same_author_spans(spans: list[AuthorSpan]) -> list[AuthorSpan]:
-        if not spans:
-            return []
-        ordered = sorted(spans, key=lambda s: (s.page_id, s.line_idx, s.x_start))
-        merged: list[AuthorSpan] = []
-        for sp in ordered:
-            if (
-                merged
-                and merged[-1].page_id == sp.page_id
-                and merged[-1].line_idx == sp.line_idx
-                and merged[-1].author_id == sp.author_id
-                and abs(merged[-1].x_end - sp.x_start) <= 1.0
-            ):
-                merged[-1].x_end = sp.x_end
-                merged[-1].confidence = max(merged[-1].confidence, sp.confidence)
-            else:
-                merged.append(
-                    AuthorSpan(
-                        page_id=sp.page_id,
-                        line_idx=sp.line_idx,
-                        x_start=sp.x_start,
-                        x_end=sp.x_end,
-                        author_id=sp.author_id,
-                        confidence=sp.confidence,
-                    )
-                )
-        return merged
-
     # ---------------- Serialization & Exports ----------------
 
     def get_author_display_name(self, author_id: int) -> str:
@@ -702,7 +670,10 @@ class HITLSession:
 
     def serialize_page(self, page_id: str) -> dict[str, Any]:
         st = self.pages[page_id]
+        self._allocate_colors()
         lines_by_idx = {ln.line_idx: ln for ln in st.det_result.lines}
+        sources = {(r["line_idx"], round(r["x_start"], 1), round(r["x_end"], 1)): r
+                   for r in self.writer_samples or [] if r["page_id"] == page_id}
         spans_out = []
         for idx, sp in enumerate(st.spans):
             line = lines_by_idx.get(sp.line_idx)
@@ -716,12 +687,15 @@ class HITLSession:
             spans_out.append(
                 {
                     "span_idx": idx,
+                    "confirmed": wm.confirmed(st, sp),
+                    "sample_status": sources.get(wm.key(sp), {}).get("status"),
+                    "sample_windows": len(sources.get(wm.key(sp), {}).get("windows", [])),
                     "line_idx": sp.line_idx,
                     "x_start": round(sp.x_start, 1),
                     "x_end": round(sp.x_end, 1),
                     "author_id": sp.author_id,
                     "author_name": self.get_author_display_name(sp.author_id),
-                    "color": author_color_hex(sp.author_id),
+                    "color": self.author_colors.get(sp.author_id, "#475569"),
                     "confidence": round(float(sp.confidence), 3),
                     "polygon": pts,
                     "bbox": [min(xs), min(ys), max(xs), max(ys)],
@@ -740,9 +714,13 @@ class HITLSession:
         }
 
     def serialize_state(self) -> dict[str, Any]:
+        self._allocate_colors()
+        confirmed_counts = {}
         span_counts: dict[int, int] = {}
         for st in self.pages.values():
             for sp in st.spans:
+                if wm.confirmed(st, sp):
+                    confirmed_counts[sp.author_id] = confirmed_counts.get(sp.author_id, 0) + 1
                 span_counts[sp.author_id] = span_counts.get(sp.author_id, 0) + 1
 
         authors = []
@@ -752,9 +730,11 @@ class HITLSession:
                 {
                     "author_id": cid,
                     "name": self.get_author_display_name(cid),
-                    "color": author_color_hex(cid),
+                    "color": self.author_colors[cid],
+                    "custom_color": cid in self.custom_colors,
                     "num_prototypes": len(protos),
                     "proto_samples": sum(p.count for p in protos),
+                    "confirmed": confirmed_counts.get(cid, 0),
                     "num_spans": span_counts.get(cid, 0),
                 }
             )
@@ -781,6 +761,10 @@ class HITLSession:
                 "switch_penalty": self.switch_penalty,
                 "min_segment_len": self.min_segment_len,
             },
+            "color_presets": author_colors.PRESETS,
+            "memory_traced": self.writer_samples is not None,
+            "confirmed": sum(confirmed_counts.values()),
+            "short_samples": sum(r["status"] == "short" for r in self.writer_samples or []),
             "num_authors": self.router.memory.num_classes,
             "hitl_clicks": len(self.feedback_log),
             "can_undo": len(self._undo_stack) > 0,
@@ -873,6 +857,7 @@ class HITLSession:
 
     def export_project_zip(self) -> bytes:
         """Package full project (memory, pages, cached embeddings, images) into a portable .zip."""
+        self._allocate_colors()
         pages_meta: list[dict[str, Any]] = []
         emb_dict: dict[str, np.ndarray] = {}
 
@@ -954,6 +939,9 @@ class HITLSession:
                     "switch_penalty": self.switch_penalty,
                     "min_segment_len": self.min_segment_len,
                 },
+                "author_colors": {str(k): self.author_colors[k] for k in self.router.memory.class_ids},
+                "custom_colors": sorted(self.custom_colors.intersection(self.router.memory.class_ids)),
+                "writer_samples": self.writer_samples,
                 "memory": self.router.memory.to_dict(),
                 "seed_memory": self._seed_memory_dict,
                 "seed_author_names": {str(k): v for k, v in self._seed_author_names.items()},
@@ -1010,6 +998,8 @@ class HITLSession:
             self.project_name = proj_name
             self.reference_project = manifest.get("reference_project")
             self.encoder_label = str(manifest.get("encoder", self.encoder_label))
+            self._load_colors(manifest)
+            self.writer_samples = manifest.get("writer_samples")
             self._seed_memory_dict = manifest.get("seed_memory")
             self._seed_author_names = {
                 int(k): str(v) for k, v in manifest.get("seed_author_names", {}).items()
@@ -1130,11 +1120,13 @@ class HITLSession:
         self.project_name = clean_name
         self.pages.clear()
         self.page_order.clear()
+        self.writer_samples = None
         self.transcript.clear()
         self.book_title = self.book_id = ""
         self.feedback_log.clear()
         self._undo_stack.clear()
 
+        self._load_colors({})
         if reference_zip_bytes:
             with zipfile.ZipFile(io.BytesIO(reference_zip_bytes), mode="r") as zf:
                 if "project.json" not in zf.namelist():
@@ -1142,14 +1134,15 @@ class HITLSession:
                 ref = json.loads(zf.read("project.json").decode("utf-8"))
                 if ref.get("schema") != "topo-proto.project.v1":
                     raise ValueError(f"Unsupported reference schema: {ref.get('schema')}")
+                self._load_colors(ref)
                 self.reference_project = str(ref.get("project_name") or "reference")
-                self._seed_memory_dict = ref["memory"]
+                self._seed_memory_dict = wm.active(DynamicPrototypeMemory.from_dict(ref["memory"])).to_dict()
                 self._seed_author_names = {
                     int(k): str(v) for k, v in ref.get("author_names", {}).items()
                 }
                 self.author_names = copy.deepcopy(self._seed_author_names)
                 self.router = self._build_router(
-                    seed_memory=DynamicPrototypeMemory.from_dict(ref["memory"])
+                    seed_memory=DynamicPrototypeMemory.from_dict(self._seed_memory_dict)
                 )
         else:
             self.reference_project = None
