@@ -56,3 +56,10 @@ payload = {"book_id": doc["book"]["id"], "title": doc["book"]["title"],
 - 云端无需鉴权，保存后其他访客可读写和下载。仅在任务已授权公开保存时 POST /projects/save。另存副本传 {"name":"新工程名","as_copy":true}，成功后当前工作区指向副本。明确要求更新原件时保留原名并设 as_copy=false。先核对在线编辑者和版本。
 - 保存后核对响应的 id、revision 和项目列表，下载该版本检查目标修改。副本应有独立 ID。超时先查列表和快照，避免重复保存。409 时读 detail，操作繁忙则等待，版本冲突则保留本地 ZIP 并比对最新版本，边界变化则重读 rows。410 表示工作区失效，重新打开并核查已保存版本。
 - 确保成果已按要求留存后 POST /workspaces/close，未保存的工作区修改会丢失。报告工程名、版本、实际核对范围、待核项和导出位置，区分临时修改、已存副本和原件更新。
+
+## 作者确认与重建
+
+POST /pages/{page_id}/confirm 的 span_idx 指定区域，省略会确认整页。只确认已核实的笔迹身份。value=false 解除作者确认。正文 reviewed 仅表示核对文字。
+POST /memory/rebuild 传 {"preview":true,"reroute":false} 仅预览重建及清理统计。reroute=true 还会依据参考与确认笔迹重新识别未锁定行。先检查 report，任务授权时用同样选项并改为 preview=false 应用。两者均沿用 /api 前缀和工作区参数。改变边界后重新核查对应的正文链接。
+
+删除指定页使用 POST /pages/{page_id}/delete，沿用 /api 前缀和工作区参数。先传 {"preview":true,"reroute":false} 看 report。仅在用户明确授权删除目标页后将 preview 改为 false。默认保留其他页面标注并重建记忆。reroute=true 还会重新预测未锁定行，需与用户要求一致。核对剩余页序及作者库，必要时在同一工作区撤销。

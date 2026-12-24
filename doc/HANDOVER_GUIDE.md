@@ -6,6 +6,8 @@
 
 ---
 
+> 当前实验进度见 [Step 4e.2 结论、数据快照与下一轮验证](thesis_materials/step4e2/README.md)。保留全局 DP 默认值，新手稿独立留出。
+
 ## 1. 项目背景与核心学术立意
 
 - **真实应用起点**：解决高中多人手写接龙小说扫描件的自动化作者归因与区域定位痛点——输入多页手写图，自动识别每页包含几位作者、各自在哪些区域（支持**行内半路换人**），跨页追踪旧作者、动态发现新作者（$K \to K+1$），并提供人机协同（HITL）交互纠偏与结构化导出。
@@ -147,3 +149,19 @@
 工程 ZIP 中 proofreading.json 保存机器原文及校对记录，source_map.json 将正文映射回区域，books/<id>.json 用于阅读。区域键依赖页 ID、图像摘要、行号和区间，调整边界后旧记录不会自动套到新区间。链接的 start/end 是段内对应 segment 的 Unicode 码点偏移，左闭右开。
 
 《道夫》v2 为自动结果，《道夫（视觉校对版）》v1 为独立副本。原始备份位于本机 outputs/4d/original.zip。请勿重跑该目录的制备脚本，以免覆盖工程或重复创建副本。后续优先核实副本中 17 条待核备注。
+
+## Step 4e 可逆作者记忆（2026-12-24）
+
+- 分支 feat/reversible-memory，基于 main 8283767。app/writer_memory.py 在工作台层复用已有窗口向量和 core 的多原型更新。每次改标、确认、合并、重跑或分界变更从当前区域重放，避免重复累计。整页上传也支持撤销。未改变 core 或训练权重。
+- project.json 的 writer_samples 记录页、行、区间、作者、确认状态、窗口索引及参与状态。样本指向原有 embeddings.npz。旧版 ZIP 可直接打开，没有历史贡献明细时仅能从现状重建。参考工程的 seed_memory 是已有汇总，无法按原工程的单个窗口撤销。
+- POST /api/pages/{page_id}/confirm 的 span_idx 留空代表整页，value=false 取消确认。POST /api/memory/rebuild 默认 preview=true，reroute=false。两者均需工作区。手动确认锁定整行，调整分界会使受影响区域的原有确认失效。OCR 关联依赖坐标。重建后只有保存工程才写入云端。
+- 《数学with参考》v3 前两页由用户确认可作真值。冻结副本和指标放在本机 outputs/4e/，不入 Git。不要用第 3、4 页当已核实真值。旧版黄金集路径仍存在跨书错配，未改写。
+
+### 单页删除
+重建时先在临时副本排除目标页，重新收集有效窗口并清理无归属的非参考身份。可选重跑会保护手动锁定行。没有可用参考或确认样本时从空库开始。撤销栈保留原页对象，临时图文件随工作区释放。新写入的正文记录包含 page_id，旧记录按当前来源键匹配。旧版已失去区域对应关系且没有页标识的记录无法可靠地归到某页。删除不清除云端历史版本。
+
+### 工程级作者颜色
+app/author_colors.py 为新作者在 Lab 空间按最大化最小距离选色，首对优先蓝橙。自动颜色与白底的对比度至少 3.5:1。project.json 的 author_colors 和 custom_colors 保存分配结果与自定义标记，旧工程首次打开时自动分配。POST /api/authors/color 接收 author_id 和 #RRGGBB，color 为 null 时恢复自动。颜色跟随工程和参考库，合并保留目标颜色。
+
+## Step 4e.2 分段实验
+scripts/07_run_segmentation_study.sh 运行离线评测，outputs/4e/ablation/input 是四本开发集的冻结快照。详情见论文素材。新标手稿放在独立目录，用 --root 指向含 input 的目录，保留本次结果。工作台默认值未改。

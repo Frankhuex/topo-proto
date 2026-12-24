@@ -405,3 +405,199 @@ def test_manuscript_roundtrip(tmp_path, monkeypatch):
     assert client.post(path, json=payload).json()["book"]["chapters"][1]["title"] == "末章"
     edits["stale"] = {}
     assert client.post(path, json=payload).status_code == 409
+
+
+def test_writer_memory_moves_once_and_can_restore(tmp_path):
+    from app import writer_memory as wm
+    s = _build_synthetic_session(tmp_path)
+    s.upload_dir = tmp_path / "uploads"
+    pid = s.page_order[0]
+    a, b = [sp.author_id for sp in s.pages[pid].spans]
+    original = s.router.memory.to_dict()
+    s.reassign_span(pid, 0, target_author_id=b)
+    assert not s.router.memory.get_prototypes(a)
+    assert [r["status"] for r in s.writer_samples] == ["human", "held_out"]
+    assert sum(p.count for p in s.router.memory.get_prototypes(b)) == 1
+    wm.confirm(s, pid, 0)
+    assert sum(p.count for p in s.router.memory.get_prototypes(b)) == 1
+    wm.confirm(s, pid, 0, False)
+    assert [r["status"] for r in s.writer_samples] == ["automatic", "automatic"]
+    for _ in range(3):
+        assert s.undo_last_action()["undone"]
+    assert s.router.memory.to_dict() == original
+    wm.confirm(s, pid)
+    rows = s.writer_samples
+    s.load_project_zip(s.export_project_zip())
+    assert s.writer_samples == rows
+    assert all(sp["confirmed"] for sp in s.serialize_page(pid)["spans"])
+
+
+def test_memory_preview_cleanup_and_reprediction(tmp_path):
+    s = _build_synthetic_session(tmp_path)
+    pid = s.page_order[0]
+    c = TestClient(create_app(session=s, cloud_dir=tmp_path / "cloud"))
+    url = "/api/memory/rebuild"
+    assert c.post(url, json={"reroute": True}).status_code == 400
+    assert not s.serialize_state()["can_undo"]
+    c.post(f"/api/pages/{pid}/confirm", json={"span_idx": 0}).raise_for_status()
+    s.router.memory.create_class(s.pages[pid].embeddings[0])
+    initial = s.serialize_state()
+    first = s.serialize_page(pid)["spans"][0]
+    report = c.post(url, json={}).json()["report"]
+    assert report["removed"] == 1
+    assert s.serialize_state() == initial
+    assert c.post(url, json={"preview": False}).json()["report"] == report
+    assert s.router.memory.num_classes == 2
+    s.undo_last_action()
+    assert s.serialize_state() == initial
+    c.post(url, json={"reroute": True, "preview": False}).raise_for_status()
+    assert s.serialize_page(pid)["spans"][0] == first
+
+
+def test_boundary_windows_and_short_span(tmp_path):
+    s = _build_synthetic_session(tmp_path)
+    pid = s.page_order[0]
+    s.edit_boundary(pid, 0, "split", x=620, create_new=True)
+    short = s.writer_samples[1]
+    assert short["status"] == "short" and short["windows"] == []
+    assert not s.router.memory.get_prototypes(short["author_id"])
+    s.edit_boundary(pid, 0, "move", x=320)
+    left, right = s.writer_samples[:2]
+    assert left["windows"] == [0, 1]
+    assert right["windows"] == [5, 6]
+    assert not set(left["windows"]) & set(right["windows"])
+
+
+def test_writer_memory_replay_drops_wrong_evidence_and_upload_undo(tmp_path, monkeypatch):
+    from app import writer_memory as wm
+
+    s = _build_synthetic_session(tmp_path)
+    pid = s.page_order[0]
+    p = s.pages[pid]
+    a, b = [sp.author_id for sp in p.spans]
+    wm.replay(s)
+    clean = s.router.memory.to_dict()
+    s.reassign_span(pid, 1, target_author_id=a)
+    assert not s.router.memory.get_prototypes(b)
+    s.reassign_span(pid, 1, target_author_id=b)
+    assert s.router.memory.to_dict() == clean
+    s.upload_dir = tmp_path / "uploads"
+    monkeypatch.setattr("app.session.OfflineLineDetector", lambda: None)
+    monkeypatch.setattr(s, "_prepare_page_patches", lambda path, detector: (
+        PageDetectionResult(path.stem, 100, 100, []), [], [], {}
+    ))
+    monkeypatch.setattr(s, "_extract_features_and_unload",
+                        lambda data: {k: np.empty((0, 32)) for k in data})
+    s.add_uploaded_page("extra.png", b"sample")
+    assert len(s.pages) == 2
+    s.undo_last_action()
+    assert list(s.pages) == s.page_order == [pid]
+    assert s.router.memory.to_dict() == clean
+
+
+def test_delete_last_page_preview_export_undo(tmp_path):
+    import io
+    import json
+    import zipfile
+
+    s = _build_synthetic_session(tmp_path)
+    c = TestClient(create_app(session=s, cloud_dir=tmp_path / "cloud"))
+    pid = s.page_order[0]
+    path = f"/api/pages/{pid}/delete"
+    c.post(f"/api/pages/{pid}/confirm", json={}).raise_for_status()
+    key = c.get("/api/manuscript").json()["rows"][0]["id"]
+    c.post("/api/manuscript", json=dict(book_id="sample", title="书",
+           edits={key: {"text": "原文"}})).raise_for_status()
+    before, mem = s.serialize_state(), s.router.memory.to_dict()
+    report = c.post(path, json={}).json()["report"]
+    assert report["records"] == 1 and report["removed"] == 2
+    assert s.serialize_state() == before and s.router.memory.to_dict() == mem
+    assert c.post(path, json={"preview": False}).json()["report"] == report
+    assert not s.pages and not s.transcript and not s.router.memory.class_ids
+    assert c.post(path, json={"preview": False}).status_code == 404
+    with zipfile.ZipFile(io.BytesIO(s.export_project_zip())) as z:
+        assert not any(n.startswith("images/") for n in z.namelist())
+        assert not json.loads(z.read("proofreading.json"))["records"]
+        assert not json.loads(z.read("project.json"))["pages"]
+    s.undo_last_action()
+    assert s.serialize_state() == before and s.router.memory.to_dict() == mem
+    assert s.transcript[key]["edit"]["text"] == "原文"
+    assert c.get(f"/api/pages/{pid}/image").status_code == 200
+
+
+def test_delete_page_replays_only_remaining_samples(tmp_path):
+    import copy
+    from app import writer_memory as wm
+
+    s = _build_synthetic_session(tmp_path)
+    pid = s.page_order[0]
+    wm.confirm(s, pid, 0)
+    original = s.router.memory.to_dict()
+    first = s.serialize_page(pid)["spans"]
+    other = copy.deepcopy(s.pages[pid])
+    other.page_id = "second"
+    other.embeddings *= -1
+    other.manual_overrides.clear()
+    for sp in other.spans:
+        sp.page_id = "second"
+    s.pages["second"] = other
+    s.page_order.append("second")
+    wm.replay(s)
+    mixed = s.router.memory.to_dict()
+    assert mixed != original
+    wm.rebuild(s, remove_id="second")
+    assert s.router.memory.to_dict() == original
+    assert s.serialize_page(pid)["spans"] == first
+    assert all(r["page_id"] == pid for r in s.writer_samples)
+    s.undo_last_action()
+    assert s.router.memory.to_dict() == mixed and s.page_order == [pid, "second"]
+    wm.rebuild(s, remove_id="second", reroute=True)
+    assert s.serialize_page(pid)["spans"][0] == first[0]
+    s.undo_last_action()
+    assert s.router.memory.to_dict() == mixed
+
+
+def test_custom_colors_portable_and_undoable(tmp_path):
+    s = _build_synthetic_session(tmp_path)
+    s.upload_dir = tmp_path / "uploads"
+    c = TestClient(create_app(session=s, cloud_dir=tmp_path / "cloud"))
+    url = "/api/authors/color"
+    a, b = s.router.memory.class_ids
+    before = s.serialize_state()["authors"]
+    memory = s.router.memory.to_dict()
+    assert c.post(url, json={"author_id": a, "color": "red"}).status_code == 422
+    assert c.post(url, json={"author_id": 999, "color": "#123456"}).status_code == 404
+    result = c.post(url, json={"author_id": a, "color": "#AB1234"}).json()
+    assert result["authors"][0]["custom_color"]
+    assert result["authors"][1]["color"] == before[1]["color"]
+    assert c.get("/api/pages/demo_p1").json()["spans"][0]["color"] == "#ab1234"
+    assert c.get("/api/manuscript").json()["rows"][0]["color"] == "#ab1234"
+    assert s.router.memory.to_dict() == memory
+    archive = s.export_project_zip()
+    s.undo_last_action()
+    assert s.serialize_state()["authors"] == before
+    s.load_project_zip(archive)
+    assert s.author_colors[a] == "#ab1234"
+    s.merge_authors(a, b)
+    assert a not in s.author_colors
+    s.undo_last_action()
+    assert s.author_colors[a] == "#ab1234"
+    s.new_project("参考", archive)
+    assert s.author_colors[a] == "#ab1234"
+    c.post(url, json={"author_id": a, "color": None}).raise_for_status()
+    assert a not in s.custom_colors and s.author_colors[a] != "#ab1234"
+
+
+def test_automatic_author_colors():
+    from app.author_colors import allocate
+
+    colors = {}
+    allocate(colors, range(5))
+    orig = colors.copy()
+    allocate(colors, range(32))
+    assert len(set(colors.values())) == 32
+    assert all(colors[i] == v for i, v in orig.items())
+    for color in colors.values():
+        rgb = np.array(list(bytes.fromhex(color[1:]))) / 255
+        lum = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
+        assert 1.05 / (lum @ [.2126, .7152, .0722] + .05) >= 3.5

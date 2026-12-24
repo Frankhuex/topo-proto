@@ -107,3 +107,23 @@ bash scripts/06_run_ablation_eval.sh
 ## Agent 接入
 
 [TopoProto SKILL.md](skills/topoproto/SKILL.md) 可独立提供给支持 HTTP 的 Agent。设置 TOPOPROTO_URL 指向工作台根地址。同机默认使用 http://127.0.0.1:32001。
+
+## Step 4e 可逆作者记忆
+
+在「作者标注」选择区域，点「确认作者」，或逐页核实后点「确认整页作者」。改标也会确认归属。确认作者与正文校对里的文字核对相互独立。分界调整锁定该行的几何标注，改变范围后请再次确认作者。
+
+「重建作者库」默认只重算笔迹、清理闲置的非参考身份。勾选重新识别会从参考原型和确认样本出发重跑未锁定行，可能产生新作者和不同分界。先看预览统计，应用后可 Ctrl+Z 撤销，Ctrl+S 才保存到云端。旧工程在重建前可先下载备份。
+
+若 ZIP 的前两页已由人工完整核实，可用下列命令在本地比较第一页纠偏对第二页的作用。使用已缓存的窗口特征，无需训练或上传原图。
+
+```bash
+uv run python -m scripts.evaluate_writer_feedback path/to/verified.topo.zip
+```
+
+在「作者标注」右键图片列表中的一页或点 ×，预览后确认删除。默认保留其余标注并重建作者库。可选重跑未锁定行。当前工作区支持 Ctrl+Z 恢复图片、正文与记忆。云端旧版本仍可能包含已删除的图片。
+
+点击作者列表左侧的色块，可选预设、系统取色器或输入 #RRGGBB。颜色在工程内跨页统一，支持恢复自动、撤销及随工程保存。颜色不参与作者识别。
+
+## Step 4e.2 分段实验
+
+将每本已核实的独立工程 ZIP 各一份放入 outputs/4e/ablation/input，运行 `bash scripts/07_run_segmentation_study.sh`。输入须使用同一编码器和 64/256/64 窗口规格。脚本只用缓存特征、窗口几何预测，按工程整书评分。输出目录包含 report.html、scores.csv、summary.csv、leave_one_book_out.csv 和记录归档摘要的 manifest.json。不要混入重复副本。实验不改工作台配置。

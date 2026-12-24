@@ -49,7 +49,7 @@ def recognize(session, page_id=None, force=False):
                                use_det=False, use_cls=False, use_rec=True)
             text = "".join(row[0] for row in result or [])
             confidence = min((float(row[1]) for row in result or []), default=0)
-            pending[key] = dict(session.transcript.get(key, {}), raw=text,
+            pending[key] = dict(session.transcript.get(key, {}), page_id=last, raw=text,
                                 confidence=round(confidence, 4), engine="RapidOCR")
     session._push_undo_snapshot()
     session.transcript.update(pending)

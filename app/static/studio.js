@@ -147,6 +147,7 @@ function selectPage(p, focusId = null) {
     selected = draft = null;
     focusKey = null;
     $("current").textContent = page.display_name;
+    renderAuthors();
     showScan();
     settings();
     view.scrollTo(0, 0);
@@ -192,23 +193,167 @@ function renderPages() {
     node("b", p.display_name, b);
     node("small", p.num_lines + " 行，" + p.authors.length + " 位作者", b);
     b.ondblclick = () => renamePage(p, row);
-    button(row, "✎", () => renamePage(p, row), "重命名图片");
+    button(row, "✎", () => renamePage(p, row), "重命名图片").className = "pencil";
+    const remove = button(row, "×", () => openDeletion(p), "删除图片");
+    remove.className = "removePage";
+    remove.setAttribute("aria-label", "删除图片 " + p.display_name);
+    row.oncontextmenu = (e) => {
+      if (mode !== "annotation" || e.target.matches("input")) return;
+      e.preventDefault();
+      openDeletion(p);
+    };
   });
+}
+function openDeletion(p) {
+  if (busy || mode !== "annotation") return;
+  if (draft) return toast("请先确认或取消分界线调整");
+  const dialog = $("deleteDialog"),
+    choice = $("deleteMode"),
+    apply = $("deleteApply");
+  const path = pageURL(p.page_id) + "/delete";
+  $("deleteTitle").textContent = "删除图片「" + p.display_name + "」？";
+  choice.value = "keep";
+  choice.disabled = state.pages.length === 1;
+  const preview = () =>
+    run(async () => {
+      choice.disabled = apply.disabled = true;
+      $("deleteDetails").textContent = "";
+      $("deleteReport").textContent = "正在计算影响…";
+      try {
+        const { report: r } = await request(path, { preview: true, reroute: choice.value === "reroute" });
+        $("deleteDetails").textContent =
+          "本页 " +
+          r.regions +
+          " 段，其中已确认 " +
+          r.confirmed_removed +
+          " 段。将移除本页原图、笔迹样本和 " +
+          r.records +
+          " 条文字记录。" +
+          (r.authors.length ? "涉及 " + r.authors.join("、") + "。" : "");
+        $("deleteReport").textContent =
+          "作者库 " +
+          r.before +
+          " → " +
+          r.after +
+          " 位，清理 " +
+          r.removed +
+          " 个身份。" +
+          (state.pages.length === 1
+            ? "删除后工程将为空。"
+            : choice.value === "keep"
+              ? "其他页的标注保持不变。"
+              : (r.cold_start ? "没有可用的确认样本或参考，自动作者会重新编号。" : "") +
+                "其他页新增或改标 " +
+                r.changed +
+                " 段，失效 " +
+                r.retired_regions +
+                " 个旧区域。分界变化可能影响正文关联。");
+        apply.disabled = false;
+      } catch (e) {
+        $("deleteReport").textContent = e.message;
+      } finally {
+        choice.disabled = state.pages.length === 1;
+      }
+    });
+  choice.onchange = preview;
+  apply.onclick = () =>
+    run(async () => {
+      const index = state.pages.findIndex((x) => x.page_id === p.page_id);
+      const { state: next } = await request(path, { preview: false, reroute: choice.value === "reroute" });
+      dialog.close();
+      const current = page?.page_id === p.page_id ? next.pages[index] || next.pages.at(-1) : page;
+      mark(true);
+      refresh({ state: next, page: current ? await request(pageURL(current.page_id)) : null, reset: true });
+      toast("图片已删除，作者库已重建。Ctrl+Z 可撤销");
+    });
+  dialog.showModal();
+  preview();
 }
 function options(select, authors) {
   select.replaceChildren(...authors.map((a) => new Option(a.name, a.author_id)));
 }
+function chooseColor(a) {
+  if (busy || draft) return toast("请先完成当前操作");
+  const dialog = $("colorDialog"),
+    picker = $("colorPicker"),
+    code = $("colorCode");
+  const presets = $("colorPresets"),
+    sample = $("colorSample");
+  $("colorTitle").textContent = a.name + " 的标注颜色";
+  presets.replaceChildren();
+  function preview(value, typing = false) {
+    const color = value.toLowerCase();
+    const valid = /^#[0-9a-f]{6}$/.test(color);
+    $("saveColor").disabled = !valid;
+    if (!valid) {
+      $("colorHint").textContent = "请输入 # 加六位十六进制颜色值";
+      return;
+    }
+    if (!typing) code.value = color.toUpperCase();
+    picker.value = color;
+    sample.style.borderColor = color;
+    sample.style.backgroundColor = color + "30";
+    for (const item of presets.children) item.setAttribute("aria-pressed", item.dataset.color === color);
+    const other = state.authors.find((b) => b.author_id !== a.author_id && b.color === color);
+    const [r, g, b] = color
+      .slice(1)
+      .match(/../g)
+      .map((x) => parseInt(x, 16));
+    $("colorHint").textContent = other
+      ? "与「" + other.name + "」同色，建议换一种"
+      : 0.213 * r + 0.715 * g + 0.072 * b > 170
+        ? "在白纸上可能偏浅，建议选择深一些的颜色"
+        : "修改会应用到本工程所有页面";
+  }
+  for (const color of state.color_presets) {
+    const swatch = button(presets, "", () => preview(color), color);
+    swatch.dataset.color = color;
+    swatch.setAttribute("aria-label", color);
+    swatch.style.backgroundColor = color;
+  }
+  picker.oninput = () => preview(picker.value);
+  code.oninput = () => preview(code.value, true);
+  const apply = (color) => {
+    dialog.close();
+    mutate(
+      "api/authors/color",
+      { author_id: a.author_id, color },
+      color ? "作者颜色已更新" : "已恢复自动配色",
+    );
+  };
+  $("saveColor").onclick = () => apply(picker.value);
+  $("autoColor").onclick = () => apply(null);
+  preview(a.color);
+  dialog.showModal();
+}
 function renderAuthors() {
+  const done = page?.spans.filter((s) => s.confirmed).length || 0;
+  $("confirmPage").disabled = !page?.spans.length;
+  $("confirmPage").textContent = page && done === page.spans.length ? "取消整页确认" : "确认整页作者";
+  $("openMemory").disabled = !page;
+  $("memorySummary").textContent =
+    "本页已确认 " +
+    done +
+    " / " +
+    (page?.spans.length || 0) +
+    "，全书 " +
+    state.confirmed +
+    " 段" +
+    (state.short_samples ? "，过短未学习 " + state.short_samples + " 段" : "");
   $("authors").replaceChildren();
   for (const a of state.authors) {
     const row = node("div", "", $("authors"), "row");
-    node("span", "", row, "dot").style.background = a.color;
+    const color = button(row, "", () => chooseColor(a), "更改" + a.name + "的颜色");
+    color.className = "authorSwatch";
+    color.setAttribute("aria-label", color.title);
+    color.style.backgroundColor = a.color;
     const edit = () =>
       rename(row, a.name, (name) =>
         mutate("api/authors/rename", { name, author_id: a.author_id }, "作者名称已更新"),
       );
-    button(row, a.name, edit, a.name + "，点击重命名");
-    node("small", a.num_spans + " 段", row);
+    button(row, a.name, edit, a.name + "，点击重命名").className = "authorLabel";
+    node("small", a.num_spans + " 段" + (a.confirmed ? " / 已核 " + a.confirmed : ""), row).title =
+      a.num_prototypes + " 个原型，累计 " + a.proto_samples + " 个样本";
     button(row, "✎", edit, "重命名作者");
   }
   options($("source"), state.authors);
@@ -220,6 +365,20 @@ function renderLogs() {
   $("logs").replaceChildren();
   for (const e of [...state.feedback_log].reverse()) {
     const p = state.pages.find((p) => p.page_id === e.page_id);
+    if (e.action === "delete_page") {
+      node("p", "删除图片并重建作者库", $("logs"));
+      continue;
+    }
+    if (e.action === "rebuild" || e.action === "confirm" || e.action === "unconfirm") {
+      node(
+        "p",
+        e.action === "rebuild"
+          ? "重建作者库"
+          : p.display_name + "，" + (e.action === "confirm" ? "确认" : "取消确认") + e.count + " 段作者",
+        $("logs"),
+      );
+      continue;
+    }
     const what =
       { move: "移动分界线", split: "切分文字", merge: "合并相邻段" }[e.action] ||
       nameOf(e.old_author) + " → " + nameOf(e.new_author);
@@ -291,6 +450,17 @@ function renderSelection() {
   if (!selected) return;
   const s = selected;
   node("h2", "第 " + (s.line_idx + 1) + " 行，" + s.author_name, box);
+  const sampleInfo = {
+    human: "已确认，使用 " + s.sample_windows + " 个窗口学习",
+    automatic: "自动样本，使用 " + s.sample_windows + " 个窗口学习",
+    held_out: "已优先采用确认或参考笔迹，此段不参与学习",
+    short: "区域太短，没有完整窗口，仅保留标注",
+  };
+  node(
+    "small",
+    sampleInfo[s.sample_status] || (s.confirmed ? "已确认" : "未确认") + "，重建后可查看样本来源",
+    box,
+  );
   if (draft) {
     const { left, right } = draft;
     node("p", right ? "拖动分界线，调整两侧作者范围" : "拖动分界线，选择右段作者", box);
@@ -339,6 +509,13 @@ function renderSelection() {
       "作者已更新",
     );
   }).className = "primary";
+  button(box, s.confirmed ? "取消作者确认" : "确认作者", () =>
+    mutate(
+      pageURL(page.page_id) + "/confirm",
+      { span_idx: s.span_idx, value: !s.confirmed },
+      s.confirmed ? "已取消确认" : "作者已确认，记忆已更新",
+    ),
+  );
   button(box, "切分", () => begin(s, null));
   const prev = page.spans.find((p) => pair(p) === s),
     next = pair(s);
@@ -372,7 +549,7 @@ function draw() {
       points: s.polygon.join(" "),
       fill: s.color,
       stroke: s.color,
-      class: s === selected ? "selected" : "",
+      class: s === selected ? "selected" : s.confirmed ? "verified" : "",
     });
     polygons.set(s, poly);
     shape("title", {}, poly).textContent = s.author_name + "，第 " + (s.line_idx + 1) + " 行";
@@ -494,6 +671,68 @@ $("merge").onclick = () => {
   if (confirm("将所有图片中的「" + nameOf(source_id) + "」合并到「" + nameOf(target_id) + "」？"))
     mutate("api/feedback/merge", { source_id, target_id }, "已合并作者");
 };
+$("confirmPage").onclick = () => {
+  if (!page || draft) return;
+  const value = !page.spans.every((s) => s.confirmed);
+  if (
+    !confirm(
+      value
+        ? "确认本页所有作者归属正确？重跑时将锁定这些行，可撤销。"
+        : "取消本页所有作者确认？已编辑的分界线仍保留。",
+    )
+  )
+    return;
+  mutate(pageURL(page.page_id) + "/confirm", { value }, value ? "整页作者已确认" : "已取消整页确认");
+};
+function previewMemory() {
+  return run(async () => {
+    $("applyMemory").disabled = true;
+    $("predictAgain").disabled = true;
+    $("memoryReport").textContent = "正在计算…";
+    try {
+      const { report: r } = await request("api/memory/rebuild", {
+        preview: true,
+        reroute: $("predictAgain").checked,
+      });
+      $("memoryReport").textContent =
+        "作者 " +
+        r.before +
+        " → " +
+        r.after +
+        " 位，移除 " +
+        r.removed +
+        " 位。已确认 " +
+        r.confirmed +
+        " 段，过短未学习 " +
+        r.short +
+        " 段。新增或改标 " +
+        r.changed +
+        " 段，失效旧区域 " +
+        r.retired_regions +
+        " 个。";
+      $("applyMemory").disabled = false;
+    } catch (e) {
+      $("memoryReport").textContent = e.message;
+    } finally {
+      $("predictAgain").disabled = false;
+    }
+  });
+}
+$("openMemory").onclick = () => {
+  if (busy || draft) return;
+  $("predictAgain").checked = false;
+  $("memoryDialog").showModal();
+  previewMemory();
+};
+$("predictAgain").onchange = previewMemory;
+$("applyMemory").onclick = () => {
+  $("memoryDialog").close();
+  mutate(
+    "api/memory/rebuild",
+    { preview: false, reroute: $("predictAgain").checked },
+    "作者库已重建，可撤销",
+  );
+};
 $("defaults").onclick = () => settings(true);
 $("reroute").onclick = () => {
   if (!page || busy) return;
@@ -530,7 +769,9 @@ $("undo").onclick = () =>
   run(async () => {
     await flushEdits();
     const data = await request("api/feedback/undo", {});
-    refresh({ state: data.state, page: page ? await request(pageURL(page.page_id)) : null });
+    const pid =
+      data.state.pages.find((p) => p.page_id === page?.page_id)?.page_id ?? data.state.pages.at(-1)?.page_id;
+    refresh({ state: data.state, page: pid ? await request(pageURL(pid)) : null });
     if (mode !== "annotation") await setMode(mode);
     toast("已撤销");
   });
