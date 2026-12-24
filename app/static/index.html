@@ -1,596 +1,221 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TopoProto · HITL 交互式多作者标注与纠偏工作台</title>
-  <style>
-    :root {
-      --bg: #eef2f7; --card: #ffffff; --ink: #0f172a; --muted: #64748b;
-      --border: #e2e8f0; --primary: #2563eb; --primary-soft: #eff6ff;
-      --ok: #16a34a; --ok-soft: #f0fdf4; --warn: #d97706;
-    }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--ink); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-
-    .topbar { background: #0f172a; color: #fff; padding: 10px 20px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 15px; }
-    .badge { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: #1e293b; color: #93c5fd; border: 1px solid #334155; }
-    .badge.ok { background: rgba(22,163,74,0.22); color: #86efac; border-color: rgba(74,222,128,0.45); }
-    .top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-
-    .btn { border: 1px solid var(--border); background: #fff; color: var(--ink); padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
-    .btn:hover { background: #f1f5f9; }
-    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .btn-primary:hover { background: #1d4ed8; }
-    .btn-ok { background: var(--ok); color: #fff; border-color: var(--ok); }
-    .btn-dark { background: #1e293b; color: #e2e8f0; border-color: #334155; }
-    .btn-dark:hover { background: #334155; }
-
-    .workspace { flex: 1; display: grid; grid-template-columns: 270px 1fr 310px; gap: 12px; padding: 12px; overflow: hidden; }
-    @media (max-width: 1080px) { body { height: auto; overflow: auto; } .workspace { grid-template-columns: 1fr; overflow: visible; } }
-
-    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; overflow-y: auto; gap: 12px; }
-    .panel h3 { margin: 0; font-size: 13.5px; font-weight: 800; color: #0f172a; display: flex; justify-content: space-between; align-items: center; }
-
-    .page-item { border: 1.5px solid var(--border); border-radius: 10px; padding: 8px 10px; cursor: pointer; background: #fff; transition: all 0.12s; }
-    .page-item:hover { border-color: #93c5fd; }
-    .page-item.active { border-color: var(--primary); background: var(--primary-soft); }
-    .page-item .p-name { font-size: 13px; font-weight: 800; }
-    .page-item .p-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
-
-    .ctrl-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 10px; font-size: 12px; display: flex; flex-direction: column; gap: 8px; }
-    .ctrl-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .ctrl-row input[type="range"] { width: 115px; accent-color: var(--primary); }
-    select, input[type="text"] { padding: 5px 7px; border-radius: 7px; border: 1px solid #cbd5e1; font-size: 12.5px; background: #fff; }
-
-    /* Center Interactive SVG Stage */
-    .canvas-panel { background: #e2e8f0; border: 1px solid #cbd5e1; border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
-    .action-ribbon { background: #fff; border-bottom: 1px solid var(--border); padding: 9px 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; min-height: 46px; }
-    .stage-scroll { flex: 1; overflow: auto; display: flex; align-items: flex-start; justify-content: center; padding: 14px; }
-    .img-stage { position: relative; display: inline-block; box-shadow: 0 8px 24px rgba(15,23,42,0.18); border-radius: 6px; overflow: hidden; background: #fff; max-width: 100%; }
-    .img-stage img { display: block; max-width: 100%; max-height: calc(100vh - 165px); width: auto; height: auto; user-select: none; }
-    .img-stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-    .span-poly { cursor: pointer; transition: fill-opacity 0.12s, stroke-width 0.12s; }
-    .span-poly:hover { fill-opacity: 0.44 !important; }
-    .span-poly.selected { fill-opacity: 0.50 !important; stroke: #0f172a !important; stroke-dasharray: 6 3; }
-
-    .author-card { border: 1.5px solid var(--border); border-radius: 10px; padding: 9px 10px; background: #fff; display: flex; flex-direction: column; gap: 5px; }
-    .author-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-    .dot { width: 13px; height: 13px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-    .log-list { font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 5px; }
-    .log-item { background: #f8fafc; border: 1px solid var(--border); border-radius: 7px; padding: 5px 8px; }
-    .toast { position: fixed; bottom: 18px; right: 20px; background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 700; display: none; z-index: 99; box-shadow: 0 8px 24px rgba(0,0,0,0.28); }
-    .modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,0.65); display: none; align-items: center; justify-content: center; z-index: 90; padding: 16px; }
-    .modal-bg.open { display: flex; }
-    .modal-card { background: #fff; border-radius: 16px; padding: 22px 24px; width: 100%; max-width: 480px; box-shadow: 0 20px 50px rgba(15,23,42,0.35); display: flex; flex-direction: column; gap: 12px; }
-    .modal-card h2 { margin: 0; font-size: 17px; }
-    .field-lbl { font-size: 12.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px; }
-    .field-hint { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
-  </style>
-</head>
-<body>
-  <div class="topbar">
-    <div class="brand">
-      ✍️ TopoProto · HITL 工作台
-      <span class="badge" id="projBadge">📁 ...</span>
-      <span class="badge" id="encBadge">加载中...</span>
-      <span class="badge ok" id="clicksBadge">HITL 点击: 0 次</span>
-    </div>
-    <div class="top-actions">
-      <a class="btn btn-dark" href="/step4a">← 32000 展厅</a>
-      <button class="btn btn-primary" id="btnNewProj">✨ 新建项目</button>
-      <label class="btn" style="cursor:pointer;">
-        📂 加载项目 .zip
-        <input type="file" id="zipLoadInput" accept=".zip" style="display:none;" />
-      </label>
-      <button class="btn" id="btnExportZip">📦 导出项目 .zip</button>
-      <button class="btn" id="btnUndo" disabled title="快捷键 Ctrl+Z / Cmd+Z">↩️ 撤销上一步</button>
-      <button class="btn btn-ok" id="btnSaveGt">🎯 保存真值</button>
-      <button class="btn btn-dark" id="btnExportMllm">🤖 导出 MLLM</button>
-      <label style="font-size:11.5px;color:#cbd5e1;display:inline-flex;align-items:center;gap:3px;cursor:pointer;">
-        <input type="checkbox" id="chkOcr" /> OCR
-      </label>
-    </div>
-  </div>
-
-  <div class="workspace">
-    <!-- LEFT: Pages, Upload & Routing Controls -->
-    <div class="panel">
-      <h3>
-        <span>📄 扫描页面 (<span id="pageCount">0</span>)</span>
-        <label class="btn btn-primary" style="padding:4px 9px;font-size:11.5px;">
-          📤 上传新页
-          <input type="file" id="fileUpload" accept="image/*" style="display:none;" />
-        </label>
-      </h3>
-      <div id="pageList" style="display:flex;flex-direction:column;gap:7px;"></div>
-
-      <h3 style="margin-top:4px;">🎛️ core/ 实时重路由（&lt;50ms）</h3>
-      <div class="ctrl-box">
-        <div class="ctrl-row">
-          <span>路由策略</span>
-          <select id="selMode">
-            <option value="segment">Segment-then-Route DP (v0.2)</option>
-            <option value="token">Token-level 逐窗 (v0.1)</option>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TopoProto 手写标注工作台</title>
+    <link rel="stylesheet" href="studio.css?v=7" />
+    <script defer src="studio.js?v=8"></script>
+  </head>
+  <body>
+    <header>
+      <strong
+        ><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+          <rect width="26" height="26" rx="7" fill="#126759" />
+          <path d="M5 16 Q12 1 11 13 T21 10 M6 20H19" stroke="white" stroke-width="2" fill="none" /></svg
+        >TopoProto</strong
+      >
+      <button id="homeLink" hidden>‹ 工程列表</button>
+      <b id="project" hidden></b><small id="status"></small><i></i>
+      <button id="nickname" title="修改访客昵称"></button>
+      <input type="file" id="zip" accept=".zip" hidden />
+      <div id="editorTools" hidden>
+        <button id="undo" title="撤销 Ctrl+Z" disabled>↶ 撤销</button>
+        <button id="save" class="primary" title="保存到公开工程库 Ctrl+S">保存到云端</button>
+        <button id="export">导出</button>
+      </div>
+    </header>
+    <div id="presence" hidden aria-live="polite"></div>
+    <div id="library">
+      <div class="libraryInner">
+        <div class="libraryIntro">
+          <div>
+            <h1>工程列表</h1>
+            <p>共享手写标注工作台</p>
+          </div>
+          <div class="actions">
+            <button id="open">导入本地工程</button> <button id="new" class="primary">＋ 新建工程</button>
+          </div>
+        </div>
+        <div class="notice">
+          <span aria-hidden="true">ⓘ</span>
+          公开空间，所有访客都可以查看、编辑和下载已保存的工程。上传前请确认内容适合公开。
+        </div>
+        <div class="libraryBar">
+          <b id="projectCount">正在加载…</b><i></i>
+          <input type="search" id="search" placeholder="搜索工程名称" aria-label="搜索工程名称" />
+          <select id="sort" aria-label="排序方式">
+            <option value="time">最近更新</option>
+            <option value="name">工程名称</option>
           </select>
         </div>
-        <div class="ctrl-row">
-          <span>切换惩罚 λ (<b id="vLam">2.2</b>)</span>
-          <input type="range" id="slLam" min="0.6" max="4.5" step="0.1" value="2.2" />
-        </div>
-        <div class="ctrl-row">
-          <span>OOD 阈值 τ (<b id="vTau">0.52</b>)</span>
-          <input type="range" id="slTau" min="0.20" max="0.80" step="0.02" value="0.52" />
-        </div>
-        <div class="ctrl-row">
-          <span>最短段长 L (<b id="vMinL">4</b>)</span>
-          <input type="range" id="slMinL" min="2" max="8" step="1" value="4" />
-        </div>
-        <button class="btn btn-primary" id="btnReroute" style="justify-content:center;">⚡ 应用参数并重算全部页面</button>
+        <div id="projects"></div>
+        <p class="footnote">点击工程名称进入标注。在线名单自动更新，昵称可在右上角修改。</p>
       </div>
     </div>
-
-    <!-- CENTER: Interactive Clickable SVG Overlay Canvas -->
-    <div class="canvas-panel">
-      <div class="action-ribbon" id="actionRibbon">
-        <span>👆 <b>点击扫描图上的任意彩色文字框</b>，即可 1 键修正它的作者归属并实时反哺 <code>core/</code> 动态原型库！</span>
-      </div>
-      <div class="stage-scroll">
-        <div class="img-stage" id="imgStage">
-          <img id="pageImg" alt="Scanned page" />
-          <svg id="spanSvg"></svg>
-        </div>
-      </div>
+    <div id="modes" hidden>
+      <button id="annotationTab" class="active">作者标注</button>
+      <button id="proofTab">正文校对</button>
+      <button id="previewTab">阅读预览</button>
+      <i></i><button id="bamboo">下载 BambooPress JSON</button>
     </div>
-
-    <!-- RIGHT: Dynamic Prototype Memory & HITL Merge -->
-    <div class="panel">
-      <h3>
-        <span>📒 动态多原型花名册</span>
-        <span style="font-size:12px;color:var(--primary);" id="authorCount">0 位</span>
-      </h3>
-      <div class="ctrl-box">
-        <div style="font-weight:800;font-size:12.5px;">🤝 一键合并重复作者（HITL Merge）</div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-          <select id="mergeSrc" style="flex:1;"></select>
-          <span>→</span>
-          <select id="mergeDst" style="flex:1;"></select>
-        </div>
-        <button class="btn btn-primary" id="btnMerge" style="justify-content:center;">执行合并并全局生效</button>
-      </div>
-
-      <div id="authorList" style="display:flex;flex-direction:column;gap:7px;"></div>
-
-      <h3>🧾 HITL 纠偏审计日志</h3>
-      <div class="log-list" id="logList">
-        <div class="log-item">尚无人工纠偏操作。点击左侧彩框或上方合并按钮即可体验人机协同闭环。</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="modal-bg" id="newProjModal">
-    <div class="modal-card">
-      <h2>✨ 新建标注项目工程</h2>
-      <div>
-        <label class="field-lbl">项目名称</label>
-        <input type="text" id="npName" value="my_novel_vol2" style="width:100%;padding:8px 10px;" />
-      </div>
-      <div>
-        <label class="field-lbl">🔗 参考项目 .zip（可选 · 复用老作者原型与昵称）</label>
-        <input type="file" id="npRefZip" accept=".zip" style="width:100%;font-size:12.5px;" />
-        <div class="field-hint">• <b>上传参考 .zip</b>：继承它的动态多原型花名册和昵称，新书页自动认出老作者；<br/>• <b>留空不上传</b>：从 0 冷启动，对新项目完全重新聚类。</div>
-      </div>
-      <div>
-        <label class="field-lbl">📄 初始扫描页图片（可选 · 支持多选，也可创建后再逐页上传）</label>
-        <input type="file" id="npImages" accept="image/*" multiple style="width:100%;font-size:12.5px;" />
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
-        <button class="btn" id="npCancel">取消</button>
-        <button class="btn btn-primary" id="npSubmit">🚀 创建项目</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="toast" id="toast"></div>
-
-  <script>
-    // Ensure relative API calls resolve cleanly whether hosted at `/` or `/hitl/`
-    if (window.location.pathname === "/hitl") {
-      window.location.replace("/hitl/");
-    }
-
-    let appState = null;
-    let currentPage = null;
-    let selectedSpanIdx = null;
-
-    function showToast(msg) {
-      const t = document.getElementById("toast");
-      t.textContent = msg;
-      t.style.display = "block";
-      clearTimeout(t._timer);
-      t._timer = setTimeout(() => { t.style.display = "none"; }, 2600);
-    }
-
-    async function api(path, opts = {}) {
-      const res = await fetch(`./${path}`, opts);
-      if (!res.ok) {
-        const txt = await res.text();
-        throw new Error(txt || res.statusText);
-      }
-      return res.json();
-    }
-
-    async function loadInitial() {
-      appState = await api("api/state");
-      renderSidebar();
-      if (appState.pages.length > 0) {
-        const vx = appState.pages.find(p => p.page_id.includes("vx1"));
-        await selectPage(vx ? vx.page_id : appState.pages[0].page_id);
-      }
-    }
-
-    async function selectPage(pageId) {
-      selectedSpanIdx = null;
-      currentPage = await api(`api/pages/${encodeURIComponent(pageId)}`);
-      renderPageList();
-      renderCanvas();
-      renderActionRibbon();
-    }
-
-    function renderSidebar() {
-      const refTag = appState.reference_project ? ` (🔗复用:${appState.reference_project})` : "";
-      document.getElementById("projBadge").textContent = `📁 ${appState.project_name}${refTag}`;
-      document.getElementById("encBadge").textContent = `${appState.encoder} · ${appState.routing_mode}`;
-      document.getElementById("clicksBadge").textContent = `HITL 点击: ${appState.hitl_clicks} 次`;
-      const btnUndo = document.getElementById("btnUndo");
-      btnUndo.disabled = !appState.can_undo;
-      btnUndo.textContent = appState.can_undo ? `↩️ 撤销上一步 (${appState.undo_depth})` : "↩️ 撤销上一步";
-      document.getElementById("pageCount").textContent = appState.pages.length;
-      document.getElementById("authorCount").textContent = `${appState.num_authors} 位`;
-
-      document.getElementById("selMode").value = appState.routing_mode;
-      document.getElementById("slLam").value = appState.params.switch_penalty;
-      document.getElementById("vLam").textContent = Number(appState.params.switch_penalty).toFixed(1);
-      document.getElementById("slTau").value = appState.params.novelty_threshold;
-      document.getElementById("vTau").textContent = Number(appState.params.novelty_threshold).toFixed(2);
-      document.getElementById("slMinL").value = appState.params.min_segment_len;
-      document.getElementById("vMinL").textContent = appState.params.min_segment_len;
-
-      renderPageList();
-      renderAuthors();
-      renderLogs();
-    }
-
-    function renderPageList() {
-      const box = document.getElementById("pageList");
-      box.innerHTML = "";
-      appState.pages.forEach(p => {
-        const div = document.createElement("div");
-        div.className = "page-item" + (currentPage && currentPage.page_id === p.page_id ? " active" : "");
-        div.innerHTML = `
-          <div class="p-name">📄 ${p.page_id}</div>
-          <div class="p-meta">${p.num_lines} 行 · ${p.num_spans} 区域 · 作者 [${p.authors.map(a => "A" + a).join(", ")}]</div>
-        `;
-        div.onclick = () => selectPage(p.page_id);
-        box.appendChild(div);
-      });
-    }
-
-    function renderAuthors() {
-      const box = document.getElementById("authorList");
-      const selSrc = document.getElementById("mergeSrc");
-      const selDst = document.getElementById("mergeDst");
-      const prevSrc = selSrc.value, prevDst = selDst.value;
-      box.innerHTML = "";
-      selSrc.innerHTML = "";
-      selDst.innerHTML = "";
-
-      appState.authors.forEach(a => {
-        const o1 = document.createElement("option");
-        o1.value = a.author_id;
-        o1.textContent = `A${a.author_id} (${a.name})`;
-        selSrc.appendChild(o1);
-        selDst.appendChild(o1.cloneNode(true));
-
-        const card = document.createElement("div");
-        card.className = "author-card";
-        card.innerHTML = `
-          <div class="author-top">
-            <div style="display:flex;align-items:center;gap:6px;flex:1;">
-              <span class="dot" style="background:${a.color}"></span>
-              <b style="font-size:12.5px;">A${a.author_id}</b>
-              <input type="text" value="${a.name}" data-aid="${a.author_id}" style="width:115px;padding:3px 6px;font-size:12px;" title="回车修改昵称" />
-            </div>
-            <span style="font-size:11px;color:var(--muted);">${a.num_spans} 段</span>
+    <main hidden>
+      <aside id="left">
+        <h2>
+          图片 <small id="count"></small><i></i
+          ><button id="add" title="点击选择图片，或将图片拖到此处">＋ 导入</button>
+        </h2>
+        <input type="file" id="upload" accept="image/*" multiple hidden />
+        <div id="pages"></div>
+        <small>双击名称或按 F2 重命名</small>
+      </aside>
+      <section>
+        <nav>
+          <button id="toggleLeft" title="切换图片栏">图片</button><b id="current"></b><i></i>
+          <button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
+          ><button id="zoom" title="恢复适应宽度">100%</button><button id="plus" aria-label="放大">＋</button
+          ><button id="toggleRight">工具</button>
+        </nav>
+        <div id="viewport">
+          <div id="paper" hidden>
+            <img id="scan" alt="手写原稿" draggable="false" /><svg id="canvas"></svg>
           </div>
-          <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;">
-            <span>${a.num_prototypes > 1 ? `<b style="color:#16a34a">✨ 多原型 (${a.num_prototypes})</b>` : "单原型 (1)"}</span>
-            <span>累计支撑样本: ${a.proto_samples}</span>
-          </div>
-        `;
-        const inp = card.querySelector("input");
-        inp.addEventListener("change", async () => {
-          appState = await api("api/authors/rename", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ author_id: a.author_id, name: inp.value }),
-          });
-          if (currentPage) currentPage = await api(`api/pages/${encodeURIComponent(currentPage.page_id)}`);
-          renderSidebar();
-          renderCanvas();
-          renderActionRibbon();
-          showToast(`已将 A${a.author_id} 命名为「${inp.value}」`);
-        });
-        box.appendChild(card);
-      });
-
-      if (appState.authors.length >= 2) {
-        selSrc.value = appState.authors.some(x => String(x.author_id) === prevSrc) ? prevSrc : String(appState.authors[appState.authors.length - 1].author_id);
-        selDst.value = appState.authors.some(x => String(x.author_id) === prevDst) ? prevDst : String(appState.authors[0].author_id);
-      }
-    }
-
-    function renderLogs() {
-      const box = document.getElementById("logList");
-      if (!appState.feedback_log || appState.feedback_log.length === 0) {
-        box.innerHTML = `<div class="log-item">尚无人工纠偏操作。点击扫描图彩框或右侧合并按钮即可体验人机协同闭环。</div>`;
-        return;
-      }
-      box.innerHTML = appState.feedback_log.slice().reverse().map(ev => {
-        if (ev.action === "merge") {
-          return `<div class="log-item"><b>#${ev.step} 合并</b>：A${ev.source_id} → A${ev.target_id}</div>`;
-        }
-        return `<div class="log-item"><b>#${ev.step} 改标</b>：${ev.page_id} L${ev.line_idx} (A${ev.old_author} → A${ev.new_author})</div>`;
-      }).join("");
-    }
-
-    function renderCanvas() {
-      const img = document.getElementById("pageImg");
-      const svg = document.getElementById("spanSvg");
-      if (!currentPage) {
-        img.removeAttribute("src");
-        img.style.display = "none";
-        svg.innerHTML = "";
-        return;
-      }
-      img.style.display = "block";
-      img.src = `./api/pages/${encodeURIComponent(currentPage.page_id)}/image?t=${Date.now()}`;
-      svg.setAttribute("viewBox", `0 0 ${currentPage.image_width} ${currentPage.image_height}`);
-      svg.innerHTML = "";
-
-      const strokeW = Math.max(2, Math.round(Math.min(currentPage.image_width, currentPage.image_height) / 420));
-
-      currentPage.spans.forEach(sp => {
-        const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-        poly.setAttribute("points", sp.polygon.map(p => `${p[0]},${p[1]}`).join(" "));
-        poly.setAttribute("fill", sp.color);
-        poly.setAttribute("fill-opacity", "0.24");
-        poly.setAttribute("stroke", sp.color);
-        poly.setAttribute("stroke-width", String(strokeW));
-        poly.classList.add("span-poly");
-        if (sp.span_idx === selectedSpanIdx) poly.classList.add("selected");
-
-        const title = document.createElementNS("http://www.w3.org/2000/svg", "title");
-        title.textContent = `Line L${sp.line_idx} · A${sp.author_id} (${sp.author_name}) · conf=${sp.confidence}`;
-        poly.appendChild(title);
-
-        poly.addEventListener("click", (e) => {
-          e.stopPropagation();
-          selectedSpanIdx = sp.span_idx;
-          renderCanvas();
-          renderActionRibbon();
-        });
-        svg.appendChild(poly);
-      });
-    }
-
-    function renderActionRibbon() {
-      const bar = document.getElementById("actionRibbon");
-      if (!currentPage) {
-        const refHint = appState?.reference_project
-          ? `已从参考项目「<b>${appState.reference_project}</b>」导入 <b>${appState.num_authors}</b> 位作者原型！`
-          : "当前为空白冷启动项目（0 原型）。";
-        bar.innerHTML = `<span>✨ 项目「<b>${appState?.project_name || ""}</b>」已就绪：${refHint} 请点击左侧 <b>「📤 上传新页」</b> 开始标注！</span>`;
-        return;
-      }
-      if (selectedSpanIdx === null || !currentPage.spans[selectedSpanIdx]) {
-        bar.innerHTML = `<span>👆 <b>点击扫描图上的任意彩色文字框</b>，即可 1 键修改它的作者归属并实时反哺 <code>core/</code> 动态多原型记忆库！</span>`;
-        return;
-      }
-      const sp = currentPage.spans[selectedSpanIdx];
-      const btns = appState.authors.map(a =>
-        `<button class="btn" style="padding:4px 9px;border-color:${a.color};${a.author_id === sp.author_id ? `background:${a.color};color:#fff;` : `color:${a.color};`}" onclick="doReassign(${a.author_id}, false)">A${a.author_id}</button>`
-      ).join("");
-      bar.innerHTML = `
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span>🎯 已选 <b>L${sp.line_idx}</b>（当前 <b style="color:${sp.color}">A${sp.author_id} ${sp.author_name}</b>）→ 改为：</span>
-          ${btns}
-          <button class="btn btn-primary" style="padding:4px 9px;" onclick="doReassign(null, true)">+ 新建作者</button>
-          <label style="font-size:11.5px;color:var(--muted);display:inline-flex;align-items:center;gap:3px;cursor:pointer;">
-            <input type="checkbox" id="chkProp" /> 同步重算后续页
-          </label>
+          <p id="empty">正在打开工程…</p>
         </div>
-      `;
-    }
-
-    window.doReassign = async function(targetAid, createNew) {
-      const prop = document.getElementById("chkProp")?.checked || false;
-      const res = await api("api/feedback/reassign", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          page_id: currentPage.page_id,
-          span_idx: selectedSpanIdx,
-          target_author_id: targetAid,
-          create_new: createNew,
-          propagate_downstream: prop,
-        }),
-      });
-      appState = res.state;
-      currentPage = res.page;
-      selectedSpanIdx = null;
-      renderSidebar();
-      renderCanvas();
-      renderActionRibbon();
-      showToast(`✅ 已改标为 A${res.result.new_author} 并更新原型记忆库！`);
-    };
-
-    document.getElementById("btnMerge").onclick = async () => {
-      const src = parseInt(document.getElementById("mergeSrc").value, 10);
-      const dst = parseInt(document.getElementById("mergeDst").value, 10);
-      if (src === dst) return showToast("请选择两个不同的作者 ID");
-      const res = await api("api/feedback/merge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_id: src, target_id: dst }),
-      });
-      appState = res.state;
-      if (currentPage) currentPage = await api(`api/pages/${encodeURIComponent(currentPage.page_id)}`);
-      selectedSpanIdx = null;
-      renderSidebar();
-      renderCanvas();
-      renderActionRibbon();
-      showToast(`🤝 已合并 A${src} → A${dst}，全局全部页面已同步！`);
-    };
-
-    ["slLam", "slTau", "slMinL"].forEach(id => {
-      document.getElementById(id).addEventListener("input", () => {
-        document.getElementById("vLam").textContent = Number(document.getElementById("slLam").value).toFixed(1);
-        document.getElementById("vTau").textContent = Number(document.getElementById("slTau").value).toFixed(2);
-        document.getElementById("vMinL").textContent = document.getElementById("slMinL").value;
-      });
-    });
-
-    document.getElementById("btnReroute").onclick = async () => {
-      appState = await api("api/reroute", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          routing_mode: document.getElementById("selMode").value,
-          novelty_threshold: parseFloat(document.getElementById("slTau").value),
-          switch_penalty: parseFloat(document.getElementById("slLam").value),
-          min_segment_len: parseInt(document.getElementById("slMinL").value, 10),
-          reset_feedback: true,
-        }),
-      });
-      if (currentPage) currentPage = await api(`api/pages/${encodeURIComponent(currentPage.page_id)}`);
-      selectedSpanIdx = null;
-      renderSidebar();
-      renderCanvas();
-      renderActionRibbon();
-      showToast("⚡ 已用新参数完成全页重路由！");
-    };
-
-    document.getElementById("fileUpload").addEventListener("change", async (e) => {
-      const f = e.target.files[0];
-      if (!f) return;
-      showToast(`⏳ 正在检测并路由 ${f.name}...`);
-      const fd = new FormData();
-      fd.append("file", f);
-      const res = await api("api/upload", { method: "POST", body: fd });
-      appState = res.state;
-      currentPage = res.page;
-      selectedSpanIdx = null;
-      renderSidebar();
-      renderCanvas();
-      renderActionRibbon();
-      showToast(`✅ 新页面 ${res.page_id} 已加入在线记忆库并完成标注！`);
-      e.target.value = "";
-    });
-
-    document.getElementById("btnExportMllm").onclick = () => {
-      const ocr = document.getElementById("chkOcr").checked ? "1" : "0";
-      showToast(ocr === "1" ? "⏳ 正在运行 CPU OCR 文本识别并导出 JSON..." : "📥 正在下载 MLLM 结构化 JSON...");
-      window.location.href = `./api/export/mllm?ocr=${ocr}`;
-    };
-
-    document.getElementById("btnSaveGt").onclick = async () => {
-      const res = await api("api/export/ground_truth", { method: "POST" });
-      showToast(`🎯 已保存 ${res.num_spans} 条评测真值到 ${res.saved_to}！`);
-    };
-
-    async function doUndo() {
-      if (!appState || !appState.can_undo) return;
-      const res = await api("api/feedback/undo", { method: "POST" });
-      appState = res.state;
-      if (currentPage) currentPage = await api(`api/pages/${encodeURIComponent(currentPage.page_id)}`);
-      selectedSpanIdx = null;
-      renderSidebar();
-      renderCanvas();
-      renderActionRibbon();
-      showToast("↩️ 已撤销上一步合并/改标操作！");
-    }
-    document.getElementById("btnUndo").onclick = doUndo;
-    document.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && document.activeElement.tagName !== "INPUT") {
-        e.preventDefault();
-        doUndo();
-      }
-    });
-
-    // ---- Client-side Project (.topo.zip) Management ----
-    document.getElementById("btnExportZip").onclick = () => {
-      showToast(`📦 正在打包项目「${appState.project_name}.topo.zip」...`);
-      window.location.href = "./api/project/export";
-    };
-
-    document.getElementById("zipLoadInput").addEventListener("change", async (e) => {
-      const f = e.target.files[0];
-      if (!f) return;
-      showToast(`📂 正在加载项目 ${f.name}...`);
-      const fd = new FormData();
-      fd.append("file", f);
-      try {
-        const res = await api("api/project/load", { method: "POST", body: fd });
-        appState = res.state;
-        currentPage = res.page;
-        selectedSpanIdx = null;
-        renderSidebar();
-        renderCanvas();
-        renderActionRibbon();
-        showToast(`✅ 已加载项目「${appState.project_name}」（${appState.pages.length} 页 · ${appState.num_authors} 位作者）`);
-      } catch (err) {
-        showToast(`❌ 加载失败：${err.message}`);
-      }
-      e.target.value = "";
-    });
-
-    const npModal = document.getElementById("newProjModal");
-    document.getElementById("btnNewProj").onclick = () => npModal.classList.add("open");
-    document.getElementById("npCancel").onclick = () => npModal.classList.remove("open");
-    document.getElementById("npSubmit").onclick = async () => {
-      const name = document.getElementById("npName").value.trim() || "untitled_project";
-      const refFile = document.getElementById("npRefZip").files[0];
-      const imgFiles = document.getElementById("npImages").files;
-      const fd = new FormData();
-      fd.append("project_name", name);
-      if (refFile) fd.append("reference_zip", refFile);
-      for (const f of imgFiles) fd.append("files", f);
-
-      npModal.classList.remove("open");
-      showToast(imgFiles.length > 0 ? `⏳ 正在创建项目「${name}」并处理 ${imgFiles.length} 张扫描图...` : `✨ 正在创建项目「${name}」...`);
-      try {
-        const res = await api("api/project/new", { method: "POST", body: fd });
-        appState = res.state;
-        currentPage = res.page;
-        selectedSpanIdx = null;
-        renderSidebar();
-        renderCanvas();
-        renderActionRibbon();
-        document.getElementById("npRefZip").value = "";
-        document.getElementById("npImages").value = "";
-        showToast(
-          appState.reference_project
-            ? `✅ 项目「${appState.project_name}」已创建，成功复用 ${appState.num_authors} 位参考原型！`
-            : `✅ 空白项目「${appState.project_name}」已创建（冷启动模式）！`
-        );
-      } catch (err) {
-        showToast(`❌ 创建失败：${err.message}`);
-      }
-    };
-
-    loadInitial();
-  </script>
-</body>
+        <footer id="hint"></footer>
+      </section>
+      <aside id="right">
+        <div id="selection"></div>
+        <h2>作者 <small id="total"></small></h2>
+        <div id="authors"></div>
+        <details>
+          <summary>合并项目中的作者</summary>
+          <label>将<select id="source"></select></label><label>合并到<select id="dest"></select></label
+          ><button id="merge">应用到所有图片</button>
+        </details>
+        <details id="settings">
+          <summary>识别设置</summary>
+          <label
+            >识别方式<button
+              class="info"
+              data-help="智能分段会结合前后笔迹判断换人位置，适合连续书写。逐窗识别会单独判断每一小块，更容易产生零碎区域。"
+            >
+              i</button
+            ><select id="mode">
+              <option value="segment">智能分段</option>
+              <option value="token">逐窗识别</option>
+            </select></label
+          >
+          <label class="segment"
+            >分段稳定性<button
+              class="info"
+              data-help="同一个人的字被切得太碎时，试着调高。调低后更容易发现短暂的换人。"
+            >
+              i</button
+            ><output></output><input id="penalty" type="range" min="0.6" max="4.5" step="0.1"
+          /></label>
+          <label
+            >新作者判定阈值<button
+              class="info"
+              data-help="调高后，笔迹必须更像才会归给已有作者。如果同一人被识别成好几位，可适当调低。"
+            >
+              i</button
+            ><output></output><input id="threshold" type="range" min="0.2" max="0.8" step="0.01"
+          /></label>
+          <label class="segment"
+            >最短连续片段<button
+              class="info"
+              data-help="每段至少包含多少个分析窗口。调大可减少碎片，但短短几个字的换人可能被忽略。"
+            >
+              i</button
+            ><output></output><input id="minimum" type="range" min="2" max="8"
+          /></label>
+          <label
+            >应用范围
+            <select id="scope">
+              <option value="page">仅当前图片</option>
+              <option value="following">当前图片及后续图片</option>
+              <option value="all">全部图片</option>
+            </select></label
+          >
+          <label><input type="checkbox" id="preserve" checked />保留人工标注（锁定已编辑行）</label>
+          <button id="reroute" class="primary">重新识别</button>
+          <button id="defaults">恢复默认参数</button>
+        </details>
+        <details>
+          <summary>操作记录</summary>
+          <div id="logs"></div>
+        </details>
+        <details>
+          <summary>模型信息</summary>
+          <small id="model"></small>
+        </details>
+      </aside>
+      <div id="proofPanel" hidden>
+        <div class="proofTools">
+          <div class="row"><b id="proofCount"></b><i></i><button id="findNote">下一处待核</button></div>
+          <div class="row">
+            <select id="ocrScope" aria-label="OCR 范围">
+              <option value="all">全书缺失区域</option>
+              <option value="page">本页缺失区域</option>
+              <option value="again">重新识别本页</option>
+            </select>
+            <button class="primary" id="recognize">OCR 与自动排版</button>
+          </div>
+          <details>
+            <summary>书名与出版标识</summary>
+            <label>书名<input id="bookTitle" maxlength="200" /></label>
+            <label>书库 ID<input id="bookSlug" maxlength="80" pattern="[a-z0-9_-]+" /></label>
+            <small>ID 使用小写字母、数字、下划线或短横线。</small>
+          </details>
+          <small id="proofTip">选中原稿或文字定位。Enter 在片段内分段，选择“接上文”合并。</small>
+        </div>
+        <div id="proofRows"></div>
+      </div>
+      <div id="reading" hidden><article id="novel"></article></div>
+    </main>
+    <dialog id="create">
+      <form id="form">
+        <h2>新建工程</h2>
+        <p>创建后会保存到公开工程库，所有访客均可访问。</p>
+        <label>工程名称<input name="project_name" maxlength="100" required value="未命名工程" /></label>
+        <label
+          >参考工程（可选，沿用作者与昵称）<input type="file" name="reference_zip" accept=".zip"
+        /></label>
+        <label>扫描图片（可多选）<input type="file" name="files" multiple accept="image/*" /></label>
+        <button type="button" data-close>取消</button><button class="primary">创建并公开</button>
+      </form>
+    </dialog>
+    <dialog id="history">
+      <h2 id="versionName"></h2>
+      <p>保留最近 5 个版本，下载后可作为本地工程导入。</p>
+      <div id="versions"></div>
+      <button data-close>关闭</button>
+    </dialog>
+    <dialog id="identity">
+      <form id="identityForm">
+        <h2>访客昵称</h2>
+        <label>工程内的其他人会看到这个名字<input id="visitorName" required maxlength="24" /></label>
+        <button type="button" data-close>取消</button> <button class="primary">保存昵称</button>
+      </form>
+    </dialog>
+    <dialog id="publish">
+      <form id="publishForm">
+        <h2>保存到云端</h2>
+        <p>工程中的扫描原图、作者与标注将对所有访客公开。</p>
+        <label>工程名称<input id="cloudName" required maxlength="100" /></label>
+        <button type="button" data-close>取消</button> <button class="primary">确认公开保存</button>
+      </form>
+    </dialog>
+    <dialog id="downloads">
+      <h2>工程与标注</h2>
+      <button id="local">下载工程 .topo.zip</button>
+      <button id="copy">另存为云端副本</button>
+      <label><input type="checkbox" id="ocr" />包含 OCR 文字（耗时较长）</label>
+      <button class="primary" id="json">下载 MLLM JSON</button><button id="gt">下载评测真值</button
+      ><button data-close>关闭</button>
+    </dialog>
+    <div id="help" role="tooltip" hidden></div>
+    <div id="toast" role="status" hidden></div>
+  </body>
 </html>

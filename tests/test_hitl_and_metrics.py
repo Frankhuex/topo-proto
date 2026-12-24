@@ -221,3 +221,187 @@ def test_project_zip_export_load_and_new_with_reference(tmp_path: Path) -> None:
     assert loaded_state["num_authors"] == 2
     assert client.get("/api/pages/demo_p1/image").status_code == 200
 
+
+
+def test_page_name_and_local_boundary_workflow(tmp_path: Path) -> None:
+    sess = _build_synthetic_session(tmp_path)
+    sess.upload_dir = tmp_path / "uploads"
+    client = TestClient(create_app(session=sess))
+    path = "/api/pages/demo_p1"
+    for invalid in (" ", "../x", "x" * 121):
+        assert client.post(path + "/rename", json={"name": invalid}).status_code == 400
+    assert not sess.serialize_state()["can_undo"]
+    client.post(path + "/rename", json={"name": " 第一页 "})
+    assert sess.serialize_page("demo_p1")["display_name"] == "第一页"
+    sess.undo_last_action()
+    assert sess.serialize_page("demo_p1")["display_name"] == "demo_p1"
+    sess.rename_page("demo_p1", "第一页")
+    first, second = sess.pages["demo_p1"].spans
+    a, b = first.author_id, second.author_id
+
+    def edit(action, status=200, **params):
+        res = client.post(path + "/boundary", json=dict(span_idx=0, action=action, **params))
+        assert res.status_code == status, res.text
+        if status == 200:
+            return res.json()["page"]["spans"]
+
+    edit("move", 400, x=200)
+    edit("split", 400, x=0, target_author_id=b)
+    edit("split", 400, x=200, target_author_id=a)
+    spans = edit("split", x=250, target_author_id=b)
+    assert len(spans) == 3 and spans[1]["author_id"] == b
+    edit("move", 400, x=640)
+    spans = edit("move", x=320)
+    assert spans[0]["x_end"] == spans[1]["x_start"] == 320
+    assert spans[0]["polygon"][1] == spans[1]["polygon"][0] == [320, 40]
+    assert sess.export_mllm_json()["records"][0]["author_id"] == a
+    sess.load_project_zip(sess.export_project_zip())
+    assert sess.serialize_state()["pages"][0]["display_name"] == "第一页"
+    sess._route_single_page(sess.pages["demo_p1"], update_memory=False)
+    assert sess.serialize_page("demo_p1")["spans"][0]["x_end"] == 320
+    merged = edit("merge", keep="right")
+    assert len(merged) == 2 and merged[0]["author_id"] == b
+    assert sess.router.memory.num_classes == 2
+    sess.undo_last_action()
+    assert sess.serialize_page("demo_p1")["spans"][:2] == spans[:2]
+
+
+def test_same_upload_names_are_independent(tmp_path, monkeypatch):
+    sess = _build_synthetic_session(tmp_path)
+    sess.upload_dir = tmp_path / "uploads"
+    monkeypatch.setattr("app.session.OfflineLineDetector", lambda: None)
+    monkeypatch.setattr(sess, "_prepare_page_patches", lambda p, d: (
+        PageDetectionResult(p.stem, 100, 100, []), [], [], {}
+    ))
+    monkeypatch.setattr(sess, "_extract_features_and_unload",
+                        lambda data: {k: np.empty((0, 32)) for k in data})
+    p, q = [sess.add_uploaded_page("同名.png", data) for data in (b"one", b"two")]
+    assert p != q and sess.pages[p].image_path.read_bytes() == b"one"
+    assert sess.pages[q].display_name == "同名 (2)"
+    client = TestClient(create_app(session=sess))
+    assert client.post(f"/api/pages/{q}/rename", json={"name": "同名"}).status_code == 400
+
+
+def test_split_new_author_is_one_undoable_edit(tmp_path: Path) -> None:
+    sess = _build_synthetic_session(tmp_path)
+    page = sess.pages["demo_p1"]
+    sess.edit_boundary("demo_p1", 0, "split", x=620, create_new=True)
+    assert sess.router.memory.num_classes == 3
+    assert page.spans[1].author_id != page.spans[0].author_id
+    sess.undo_last_action()
+    assert sess.router.memory.num_classes == 2
+    assert len(page.spans) == 2 and not page.edited_lines
+
+
+def test_studio_stylesheet_is_css(tmp_path: Path) -> None:
+    client = TestClient(create_app(session=_build_synthetic_session(tmp_path)))
+    css = client.get("/studio.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert "<html" not in css.text.lower()
+    assert "#viewport" in css.text and "#add.dragging" in css.text
+
+
+def test_page_reroute_scopes_preservation_and_undo(tmp_path: Path) -> None:
+    import copy
+
+    sess = _build_synthetic_session(tmp_path)
+    sess.upload_dir = tmp_path / "uploads"
+    pid = "demo_p1"
+    for other in ("before", "after"):
+        clone = copy.deepcopy(sess.pages[pid])
+        clone.page_id = other
+        sess.pages[other] = clone
+    sess.page_order = ["before", pid, "after"]
+    client = TestClient(create_app(session=sess))
+    endpoint = f"/api/pages/{pid}/reroute"
+    params = dict(routing_mode="token", novelty_threshold=0.45, switch_penalty=2, min_segment_len=5)
+    first, second = sess.pages[pid].spans
+    sess.rename_author(first.author_id, "甲")
+    sess.edit_boundary(pid, 0, "split", x=241, target_author_id=second.author_id)
+    memory = sess.router.memory.to_dict()
+    original = {p: sess.serialize_page(p) for p in sess.page_order}
+    assert client.post(endpoint, json=dict(params, scope="bad")).status_code == 422
+    res = client.post(endpoint, json=params).json()
+    assert res["page"]["routing_params"] == params
+    assert res["page"]["spans"][:2] == original[pid]["spans"][:2]
+    assert res["state"]["routing_mode"] == "segment"
+    assert sess.router.memory.to_dict() == memory
+    for other in ("before", "after"):
+        assert sess.serialize_page(other) == original[other]
+    sess.undo_last_action()
+    assert sess.serialize_page(pid) == original[pid]
+    client.post(endpoint, json=dict(params, scope="following", preserve=False)).raise_for_status()
+    assert not sess.pages[pid].edited_lines and len(sess.pages[pid].spans) == 2
+    assert sess.pages["after"].routing_params == params
+    assert sess.serialize_page("before") == original["before"]
+    sess.load_project_zip(sess.export_project_zip())
+    assert sess.pages[pid].routing_params == params and not sess.pages["before"].routing_params
+    assert sess.author_names[first.author_id] == "甲"
+    client.post(endpoint, json=dict(params, scope="all")).raise_for_status()
+    assert all(p.routing_params == params for p in sess.pages.values())
+
+
+def test_versioned_scan_cache(tmp_path: Path) -> None:
+    sess = _build_synthetic_session(tmp_path)
+    client = TestClient(create_app(session=sess))
+    path = "/api/pages/demo_p1"
+    version = client.get(path).json()["image_version"]
+    assert version == client.get("/api/state").json()["pages"][0]["image_version"]
+    sess.rename_page("demo_p1", "测试页")
+    assert client.get(path).json()["image_version"] == version
+    image = client.get(path + "/image", params={"v": version})
+    assert "private" in image.headers["cache-control"] and "immutable" in image.headers["cache-control"]
+    assert "no-cache" in client.get(path + "/image?v=old").headers["cache-control"]
+    Image.new("RGB", (640, 240), "black").save(sess.pages["demo_p1"].image_path)
+    sess.upload_dir = tmp_path
+    sess.load_project_zip(sess.export_project_zip())
+    assert client.get(path).json()["image_version"] != version
+
+
+def test_reroute_preserves_reassignment_and_registers_new_writer(tmp_path: Path) -> None:
+    sess = _build_synthetic_session(tmp_path)
+    pid = "demo_p1"
+    st = sess.pages[pid]
+    dest = st.spans[1].author_id
+    sess.reassign_span(pid, 0, target_author_id=dest)
+    before = sess.serialize_page(pid)["spans"][0]
+    st.embeddings[7:] *= -1  # unseen writer on the unedited second line
+    sess.reroute_pages(pid, "page", True, "segment", 0.8, 2.2, 3)
+    assert sess.serialize_page(pid)["spans"][0] == before
+    assert all(s.author_id in sess.router.memory.class_ids for s in sess.pages[pid].spans)
+    assert sess.router.memory.num_classes > 2
+    sess.undo_last_action()
+    assert sess.router.memory.num_classes == 2
+
+
+def test_manuscript_roundtrip(tmp_path, monkeypatch):
+    sess = _build_synthetic_session(tmp_path)
+    client = TestClient(create_app(session=sess, cloud_dir=tmp_path / "cloud"))
+    monkeypatch.setattr("rapidocr_onnxruntime.RapidOCR",
+                        lambda **kw: lambda crop, **opts: ([["原文", .91]], None))
+    path = "/api/manuscript"
+    result = client.post(path + "/ocr", json={}).json()
+    assert result["processed"] == 2
+    assert client.post(path + "/ocr", json={}).json()["processed"] == 0
+    a, b = [row["id"] for row in result["rows"]]
+    edits = {a: {"text": "修正", "reviewed": True},
+             b: {"before": "join", "text": "续行\n下一段", "note": "待核"}}
+    payload = {"title": "测试", "book_id": "sample", "edits": edits}
+    data = client.post(path, json=payload).json()
+    chapter = data["book"]["chapters"][0]
+    assert len(chapter["paragraphs"]) == 2
+    assert "".join(s["text"] for s in chapter["paragraphs"][0]) == "修正续行"
+    assert len(data["links"]) == 3
+    assert client.post(path + "/ocr", json={"force": True}).json()["book"] == data["book"]
+    sess.load_project_zip(sess.export_project_zip())
+    restored = client.get(path).json()
+    assert restored["book"] == data["book"]
+    assert restored["rows"][0]["raw"] == "原文"
+    assert restored["rows"][1]["edit"]["note"] == "待核"
+    edits[b] = {"before": "scene"}
+    assert client.post(path, json=payload).json()["book"]["chapters"][0]["sceneBreaks"] == [0]
+    edits[b] = {"before": "chapter", "chapter": "末章"}
+    assert client.post(path, json=payload).json()["book"]["chapters"][1]["title"] == "末章"
+    edits["stale"] = {}
+    assert client.post(path, json=payload).status_code == 409

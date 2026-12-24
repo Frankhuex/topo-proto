@@ -25,8 +25,8 @@ topo-proto/
 │   │   └── visualizer.py         # Line-numbered detection previews & inverse-mapped AuthorSpan overlays
 │   └── embodied_vla/             # Cross-modal generalization validation (20% thesis elevation, zero edits to core/)
 │       └── sequence_adapter.py   # 1D temporal feature stream (T, D) -> TokenBatch
-├── app/                          # Step 4b: HITL Interactive Web Annotation Studio (127.0.0.1:18600)
-│   ├── config.py                 # Loopback-only host/port guard (127.0.0.1:18600)
+├── app/                          # Step 4b: HITL Interactive Web Annotation Studio (port 32001)
+│   ├── config.py                 # Default host/port guard (127.0.0.1:18600)
 │   ├── session.py                # Multi-page HITL session, idle GPU VRAM unload, MLLM & GT export
 │   ├── server.py                 # FastAPI backend API
 │   └── static/index.html         # Interactive clickable SVG polygon annotation UI
@@ -72,11 +72,15 @@ bash scripts/04_run_step4a_inference.sh
 ```
 
 ### 5. Launch Interactive HITL Web Annotation UI (`scripts/05_launch_hitl_ui.sh`)
-Starts the FastAPI HITL studio strictly on `127.0.0.1:18600` (unloads GPU VRAM when idle; supports clicking any span to reassign, merging authors, uploading new pages, exporting MLLM `[Author_ID, BBox, Text]` JSON, and saving Ground Truth):
+Starts the FastAPI HITL studio on `0.0.0.0:32001` without authentication, independently of the gallery on port 32000 (unloads GPU VRAM when idle; supports clicking any span to reassign, merging authors, uploading new pages, exporting MLLM `[Author_ID, BBox, Text]` JSON, and saving Ground Truth):
 ```bash
 uv sync --extra dev --extra handwriting --extra ui
 bash scripts/05_launch_hitl_ui.sh
 ```
+
+The home page is a public project library. Anyone with access to the service can view, edit and download saved projects, including scans, names and embeddings. New projects are published on creation. Imported archives stay in an editing session until explicitly published. Press Ctrl+S to save a snapshot. The server keeps the latest five revisions per project in `data/cloud/projects.sqlite3`. Back up this database separately.
+
+Each editor tab works on its own copy. Presence labels are self-selected nicknames. If another visitor saves first, save a copy or reopen the project. Unsaved changes and undo history do not survive a server restart. Run a single app process for session and presence tracking. Ground truth is downloaded to the browser. Verify page IDs against the benchmark images before installing it in the evaluation directory.
 
 ### 6. Run Quantitative 3-Way Thesis Ablation (`scripts/06_run_ablation_eval.sh`)
 Computes ARI, NMI, Hungarian Accuracy, DiR, and Author-Count $K$ Error across Baseline 1, Step 4a-v1, and Step 4a-v2 using `data/golden_novel/ground_truth.json`:
@@ -90,4 +94,16 @@ bash scripts/06_run_ablation_eval.sh
 - **GPU VRAM Cap**: `VRAM_FRACTION=0.75` default (~12 GB on RTX A4000), configurable via environment variable.
 - **Mixed Precision Auto-Detection**: Automatically selects `torch.bfloat16` on Ampere+ (RTX A4000) and falls back to `torch.float16` on Volta (NTU CCDS TC1 Tesla V100).
 - **No Dual-Framework VRAM Contention**: OCR line detection runs offline on CPU (`rapidocr-onnxruntime`) and caches to `data/cache/`.
-- **CPU & Network Safety**: `OMP_NUM_THREADS=4`, `num_workers<=6`, Web UI strictly bound to `127.0.0.1:18600`.
+- **CPU & Network Safety**: `OMP_NUM_THREADS=4`, `num_workers<=6`, set `TOPO_PROTO_HOST=127.0.0.1` for local-only studio access.
+
+## Step 4d 正文校对与阅读预览
+
+在工程列表打开「校对」，选择全书缺失区域、本页缺失区域或重新识别本页，点击「OCR 与自动排版」。点原稿文字框定位到对应编辑框。展开「OCR 原文」可对照或恢复机器结果。重跑会替换机器原文，保留手改正文。
+
+选择「接上文」可跨页续写，Enter 可在框内分段。可指定新段落、场景分隔、新章节或忽略此框。用「待核备注」逐条检查疑难处，在「阅读预览」点击正文回到原稿。使用 Ctrl+S 保存到云端。
+
+「下载 BambooPress JSON」仅包含阅读数据。请另存完整工程 ZIP 以保留扫描图片、作者标注、机器原文、人工修改和文字来源。建议先确定作者边界再校对，改动边界后新区域需重新识别并检查。
+
+## Agent 接入
+
+[TopoProto SKILL.md](skills/topoproto/SKILL.md) 可独立提供给支持 HTTP 的 Agent。设置 TOPOPROTO_URL 指向工作台根地址。同机默认使用 http://127.0.0.1:32001。
