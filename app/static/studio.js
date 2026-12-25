@@ -1730,7 +1730,17 @@ $("labScope").onchange = () => {
   explainExperiment();
 };
 $("labSeed").onchange = $("reviewed").onchange = explainExperiment;
-$("labOpen").onclick = () => {
+$("labTune").onclick = () => run(async () => {
+  $("lab").close();
+  if (mode !== "annotation") await setMode("annotation");
+  $("right").classList.remove("closed");
+  $("right").classList.add("open");
+  $("settings").open = true;
+  const heading = $("settings").querySelector("summary");
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: "start" });
+});
+$("settingsLab").onclick = $("labOpen").onclick = () => {
   if (!page || busy || draft) return toast("请先选择图片并完成当前操作");
   $("labConfig").textContent = strategyLabel(readStrategy());
   $("reviewed").checked = false;

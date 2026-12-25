@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TopoProto 手写标注工作台</title>
     <link rel="stylesheet" href="studio.css?v=13" />
-    <script defer src="studio.js?v=13"></script>
+    <script defer src="studio.js?v=14"></script>
   </head>
   <body>
     <header>
@@ -203,6 +203,7 @@
             </select></label
           >
           <label><input type="checkbox" id="preserve" checked />保留人工标注（锁定已编辑行）</label>
+          <button id="settingsLab">用这些参数做实验</button>
           <button id="reroute" class="primary">重新识别</button>
           <button id="defaults">恢复默认参数</button>
         </details>
@@ -326,9 +327,10 @@
     <div id="help" role="tooltip" hidden></div>
     <div id="toast" role="status" hidden></div>
     <dialog id="lab">
-      <button data-close style="float: right">返回调参</button>
+      <button data-close style="float: right">关闭</button>
       <h2>算法实验</h2>
-      <p>使用右侧识别设置独立预测，不写回工程。默认只将已确认的文字段作为真值。排除行不参与。</p>
+      <p>实验会用下方参数重新识别，结果仅供对比，不会覆盖工程标注。已排除的行不参与。</p>
+      <p><b>本次识别参数</b> <button id="labTune">前往识别设置</button></p>
       <p id="labConfig"></p>
       <div id="labOptions">
         <div class="labFields">
