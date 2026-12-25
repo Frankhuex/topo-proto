@@ -726,7 +726,7 @@ function draw() {
     preview();
   };
 }
-function readStrategy() {
+function readStrategy($ = document.getElementById.bind(document)) {
   return {
     routing_mode: $("mode").value,
     cross_penalty: Number($("cross").value),
@@ -739,24 +739,66 @@ function readStrategy() {
     trim_keep_ratio: Number($("trim").value),
   };
 }
-$("preset").onchange = () => {
-  const values = {
-    book: ["segment", 2.2, 0.52, 4],
-    mixed: ["line", 0.5, 0.55, 2],
-    sign: ["whole", 2.2, 0.6, 1],
-    similar: ["topo", 1, 0.65, 3],
-  }[$("preset").value];
-  if (!values) return;
-  ["mode", "penalty", "threshold", "minimum", "trim", "cross"].forEach((id, i) => {
-    const el = $(id);
-    el.value = [...values, 0.7, 1.1][i];
-    el.oninput?.();
+const labControl = (id) => $("experiment-" + id);
+const fields = $("strategyFields");
+for (const child of fields.children) $("labStrategy").append(child.cloneNode(true));
+for (const el of $("labStrategy").querySelectorAll("[id]")) el.id = "experiment-" + el.id;
+
+function bindStrategy(root, $) {
+  $("preset").onchange = () => {
+    const values = {
+      book: ["segment", 2.2, 0.52, 4],
+      mixed: ["line", 0.5, 0.55, 2],
+      sign: ["whole", 2.2, 0.6, 1],
+      similar: ["topo", 1, 0.65, 3],
+    }[$("preset").value];
+    if (!values) return;
+    ["mode", "penalty", "threshold", "minimum", "trim", "cross"].forEach((id, i) => {
+      const el = $(id);
+      el.value = [...values, 0.7, 1.1][i];
+      el.oninput?.();
+    });
+    $("mode").onchange();
+  };
+  root.addEventListener("input", (e) => {
+    if (e.target === $("mode") || e.target.matches("input[type=range]")) $("preset").value = "";
   });
+  $("matcher").onchange = () => {
+    $("kRow").hidden = !["knn", "weighted"].includes($("matcher").value);
+  };
+  for (const el of root.querySelectorAll("input[type=range]")) {
+    el.oninput = () => (el.previousElementSibling.value = el.value);
+  }
+  const compareAll = () => root.id === "labStrategy" && document.getElementById("compare").checked;
+  $("mode").onchange = () => {
+    root
+      .querySelectorAll(".segment")
+      .forEach((el) => (el.hidden = !compareAll() && ["token", "whole"].includes($("mode").value)));
+    $("trimRow").hidden = !compareAll() && $("mode").value === "token";
+    $("crossRow").hidden = !compareAll() && $("mode").value !== "topo";
+  };
   $("mode").onchange();
-};
-$("settings").addEventListener("input", (e) => {
-  if (e.target.matches("#mode,input[type=range]")) $("preset").value = "";
-});
+}
+
+bindStrategy(fields, $);
+bindStrategy($("labStrategy"), labControl);
+$("compare").onchange = () => labControl("mode").onchange();
+function writeStrategy(root, $, params) {
+  $("preset").value = "";
+  $("trim").value = params.trim_keep_ratio ?? 0.7;
+  $("matcher").value = params.matcher ?? "multi";
+  $("policy").value = params.policy ?? "open";
+  $("neighbors").value = params.neighbors ?? 3;
+  $("matcher").onchange();
+  $("mode").value = params.routing_mode;
+  $("cross").value = params.cross_penalty ?? 1.1;
+  $("penalty").value = params.switch_penalty;
+  $("minimum").value = params.min_segment_len;
+  $("threshold").value = params.novelty_threshold;
+
+  for (const el of root.querySelectorAll("input[type=range]")) el.oninput();
+  $("mode").onchange();
+}
 function settings(defaults = false) {
   clearBox();
   const params = {
@@ -764,37 +806,12 @@ function settings(defaults = false) {
     ...state.params,
     ...(defaults ? {} : page?.routing_params),
   };
-  $("preset").value = "";
-  $("trim").value = params.trim_keep_ratio ?? 0.7;
-  $("matcher").value = params.matcher ?? "multi";
-  $("policy").value = params.policy ?? "open";
-  $("neighbors").value = params.neighbors ?? 3;
-  $("matcher").onchange = () => {
-    $("kRow").hidden = !["knn", "weighted"].includes($("matcher").value);
-  };
-  $("matcher").onchange();
-  $("mode").value = params.routing_mode;
-  $("cross").value = params.cross_penalty ?? 1.1;
-  $("penalty").value = params.switch_penalty;
-  $("minimum").value = params.min_segment_len;
-  $("threshold").value = params.novelty_threshold;
+  writeStrategy(fields, $, params);
   $("reroute").disabled = !page;
   if (!defaults) {
     $("scope").value = "page";
     $("preserve").checked = true;
   }
-  for (const el of document.querySelectorAll("input[type=range]")) {
-    el.oninput = () => (el.previousElementSibling.value = el.value);
-    el.oninput();
-  }
-  $("mode").onchange = () => {
-    document
-      .querySelectorAll(".segment")
-      .forEach((el) => (el.hidden = ["token", "whole"].includes($("mode").value)));
-    $("trimRow").hidden = $("mode").value === "token";
-    $("crossRow").hidden = $("mode").value !== "topo";
-  };
-  $("mode").onchange();
 }
 const help = $("help");
 for (const el of document.querySelectorAll(".info")) {
@@ -804,10 +821,12 @@ for (const el of document.querySelectorAll(".info")) {
     el.onfocus =
     el.onclick =
       () => {
+        const dialog = el.closest("dialog");
+        (dialog || document.body).append(help);
         help.textContent = el.dataset.help;
         help.hidden = false;
         const r = el.getBoundingClientRect();
-        const rail = $("right").getBoundingClientRect().left;
+        const rail = dialog ? 0 : $("right").getBoundingClientRect().left;
         help.style.left =
           (rail > help.offsetWidth + 16
             ? rail - help.offsetWidth - 8
@@ -1219,6 +1238,7 @@ async function release() {
 async function beginEditor(id, path, body) {
   const data = await request("api/workspaces", { project_id: id });
   runs = [];
+  labInitialized = false;
   workspace = data.workspace;
   projectId = data.id;
   revision = data.revision;
@@ -1714,13 +1734,16 @@ function strategyLabel(p) {
 }
 function explainExperiment() {
   const all = $("labScope").value === "all";
-  $("scopeHint").textContent = all ? "按页序识别全书，前页的预测可影响后页。" : "只重新识别正在查看的这张图片。";
+  $("scopeHint").textContent = all
+    ? "按页序识别全书，前页的预测可影响后页。"
+    : "只重新识别正在查看的这张图片。";
   $("labSeed").options[1].text = all ? "仅使用导入的参考库" : "参考库和其他页已确认的笔迹";
-  $("seedHint").textContent = $("labSeed").value === "cold"
-    ? "从零区分作者，不读取现有作者笔迹。"
-    : all
-      ? "全书都参与测试，没有其他页可供参考。未导入参考库时请选择空库。"
-      : "可参考本书其他页已确认的笔迹和导入的参考库，当前页标注只用于评分。";
+  $("seedHint").textContent =
+    $("labSeed").value === "cold"
+      ? "从零区分作者，不读取现有作者笔迹。"
+      : all
+        ? "全书都参与测试，没有其他页可供参考。未导入参考库时请选择空库。"
+        : "可参考本书其他页已确认的笔迹和导入的参考库，当前页标注只用于评分。";
   $("reviewHint").textContent = $("reviewed").checked
     ? (all ? "全书" : "当前图片") + "所有未排除的标注都将作为正确答案，包括未逐段确认的标注。"
     : "只用已确认的文字段评分。没有确认过的段落时只展示预测。此项不影响识别结果。";
@@ -1730,24 +1753,29 @@ $("labScope").onchange = () => {
   explainExperiment();
 };
 $("labSeed").onchange = $("reviewed").onchange = explainExperiment;
-$("labTune").onclick = () => run(async () => {
-  $("lab").close();
-  if (mode !== "annotation") await setMode("annotation");
-  $("right").classList.remove("closed");
-  $("right").classList.add("open");
-  $("settings").open = true;
-  const heading = $("settings").querySelector("summary");
-  heading.focus({ preventScroll: true });
-  heading.scrollIntoView({ block: "start" });
-});
-$("settingsLab").onclick = $("labOpen").onclick = () => {
+let labInitialized = false;
+$("labReset").onclick = () => {
+  writeStrategy($("labStrategy"), labControl, {
+    routing_mode: "segment",
+    switch_penalty: 2.2,
+    novelty_threshold: 0.52,
+    min_segment_len: 4,
+  });
+};
+$("labOpen").onclick = () => {
   if (!page || busy || draft) return toast("请先选择图片并完成当前操作");
-  $("labConfig").textContent = strategyLabel(readStrategy());
+  if (!labInitialized) {
+    writeStrategy($("labStrategy"), labControl, readStrategy());
+    labInitialized = true;
+    $("compare").checked = $("multiscale").checked = false;
+    $("labSeed").value = "cold";
+    $("labScope").value = "page";
+  }
+  labControl("mode").onchange();
   $("reviewed").checked = false;
   explainExperiment();
   $("labStatus").textContent = "";
   $("labResult").replaceChildren();
-  $("compare").checked = false;
   historyRows();
   $("lab").showModal();
 };
@@ -1755,11 +1783,11 @@ $("labRun").onclick = () =>
   run(async () => {
     $("labStatus").textContent = "正在独立预测…";
     $("labRun").disabled = true;
-    $("labRun").parentElement.inert = true;
+    $("labOptions").inert = true;
     $("lab").oncancel = (e) => e.preventDefault();
     $("lab").querySelector("[data-close]").disabled = true;
     try {
-      const params = readStrategy();
+      const params = readStrategy(labControl);
       const modes = $("compare").checked
         ? ["segment", "line", "whole", "topo", "token"]
         : [params.routing_mode];
@@ -1783,7 +1811,7 @@ $("labRun").onclick = () =>
       $("labStatus").textContent = e.message;
     } finally {
       $("labRun").disabled = false;
-      $("labRun").parentElement.inert = false;
+      $("labOptions").inert = false;
       $("lab").oncancel = null;
       $("lab").querySelector("[data-close]").disabled = false;
     }

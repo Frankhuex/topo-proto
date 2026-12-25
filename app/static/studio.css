@@ -1029,7 +1029,8 @@ nav {
   padding: 14px 0;
   border-top: 1px solid var(--edge);
 }
-.labFields label, .labFields small {
+.labFields label,
+.labFields small {
   display: block;
   margin: 6px 0;
   line-height: 1.55;
@@ -1039,4 +1040,36 @@ nav {
 }
 #lab .labFields select {
   width: 100%;
+}
+.labHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#labStrategy,
+#labStrategy details[open] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  align-items: start;
+  gap: 6px 20px;
+}
+#labStrategy details,
+#labStrategy summary {
+  grid-column: 1/-1;
+}
+#labStrategy label {
+  margin: 6px 0;
+}
+#labStrategy select {
+  width: 100%;
+}
+#labStrategy small {
+  grid-column: 1/-1;
+}
+#labActions {
+  position: sticky;
+  bottom: -24px;
+  padding: 10px 0;
+  background: white;
+  border-top: 1px solid var(--edge);
 }
