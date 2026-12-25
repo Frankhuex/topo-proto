@@ -82,7 +82,8 @@ class RerouteRequest(BaseModel):
 
 
 class PageRerouteRequest(BaseModel):
-    scope: Literal["page", "following", "all"] = "page"
+    lines: list[int] | None = None
+    scope: Literal["page", "following", "all", "selection"] = "page"
     preserve: bool = True
     routing_mode: Literal["token", "segment", "whole", "line", "topo"]
     matcher: Literal["multi","center","knn","weighted"] | None = None

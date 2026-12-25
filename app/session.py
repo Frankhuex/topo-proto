@@ -356,11 +356,17 @@ class HITLSession:
 
     def reroute_pages(
         self, page_id: str, scope: str, preserve: bool, routing_mode: str,
-        novelty_threshold: float, switch_penalty: float, min_segment_len: int, **extra,
+        novelty_threshold: float, switch_penalty: float, min_segment_len: int, lines=None, **extra,
     ) -> None:
         """Stage updates against private memory, then commit as one undoable operation."""
         start = self.page_order.index(page_id)
-        targets = {"page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
+        selected = None
+        if scope == "selection":
+            selected = set(lines or [])
+            st = self.pages[page_id]
+            if not selected or not selected <= {s.line_idx for s in st.spans} - wm.excluded(st):
+                raise ValueError("请框选有效文字行")
+        targets = {"selection":[page_id], "page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
         params = dict(routing_mode=routing_mode, novelty_threshold=novelty_threshold,
                       switch_penalty=switch_penalty, min_segment_len=min_segment_len, **extra)
         base = self.router.memory
@@ -368,8 +374,14 @@ class HITLSession:
             # Discard samples from lines about to be reset before predicting them.
             subset = copy.copy(self)
             subset.page_order = [pid for pid in self.page_order if pid not in targets]
+            if selected:
+                subset.pages = self.pages.copy()
+                partial = copy.copy(st)
+                partial.spans = [s for s in st.spans if s.line_idx not in selected]
+                subset.pages[page_id] = partial
+                subset.page_order = self.page_order
             base, _ = wm.build(subset, clean=True)
-        pending = wm.predict(self, targets, base, params, preserve)
+        pending = wm.predict(self, targets, base, params, preserve, selected)
         self._push_undo_snapshot()
         self.pages.update(pending)
         if params.get("policy") == "frozen":

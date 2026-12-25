@@ -104,7 +104,7 @@ def confirm(session, page_id, span_idx=None, value=True):
                                      count=len(selected), timestamp=time.time()))
 
 
-def predict(session, ids, memory, params=None, preserve=True):
+def predict(session, ids, memory, params=None, preserve=True, selected=None):
     """Run only unlocked lines, with private mutable memory, never mutating source pages."""
     trial = session._build_router(seed_memory=active(memory))
     trial.observations = {}
@@ -114,11 +114,17 @@ def predict(session, ids, memory, params=None, preserve=True):
         if params is not None:
             page.routing_params = params.copy()
         if not preserve:
-            page.edited_lines, page.manual_overrides = set(), {}
+            reset = selected or {p.line_idx for p in page.patches}
+            reset = reset - excluded(page)
+            page.edited_lines = page.edited_lines - reset
+            page.manual_overrides = {k:v for k,v in page.manual_overrides.items() if k[0] not in reset}
         router = copy.copy(trial)
         for k, v in page.routing_params.items():
             setattr(router, k, v)
         locked = excluded(page) | page.edited_lines | {k[0] for k in page.manual_overrides}
+        if selected:
+            locked |= {p.line_idx for p in page.patches} - selected
+            page.routing_params = session.pages[pid].routing_params
         if not locked:
             session._route_single_page(page, router=router)
         else:

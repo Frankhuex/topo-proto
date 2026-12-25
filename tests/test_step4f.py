@@ -40,3 +40,14 @@ def test_noise(studio):
     assert all(row["line_idx"]!=0 for row in s.writer_samples)
     s.load_project_zip(s.export_project_zip())
     assert len(list(manuscript.sources(s)))==1
+
+
+def test_selection(studio):
+    from app import writer_memory as wm
+    s,c=studio
+    wm.confirm(s,"demo_p1")
+    before=s.serialize_page("demo_p1")["spans"][1]
+    r=c.post(URL,json=dict(PARAMS,scope="selection",lines=[0],preserve=False))
+    spans=r.json()["page"]["spans"]
+    assert spans[1]==before and not spans[0]["confirmed"]
+    assert c.post(URL,json=dict(PARAMS,scope="selection",lines=[])).status_code==400

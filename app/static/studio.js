@@ -547,6 +547,43 @@ function commit(action) {
   };
   mutate(pageURL(page.page_id) + "/boundary", body, "已更新当前行，可按 Ctrl+Z 撤销");
 }
+let chosenLines=[], boxing=false;
+function clearBox(){
+ boxing=false;chosenLines=[];$("boxTool").textContent="框选";canvas.style.cursor="";
+ $("localOption").disabled=true;$("localOption").textContent="请先框选";
+ if($("scope").value==="selection")$("scope").value="page";
+}
+$("boxTool").onclick=()=>{
+ if(!page||busy||draft||mode!=="annotation")return;
+ if(boxing||chosenLines.length){clearBox();draw();renderSelection();return}
+ if(canvas.hidden)$("overlay").click();
+ boxing=true;$("boxTool").textContent="取消框选";canvas.style.cursor="crosshair";
+ $("hint").textContent="拖框覆盖文字段中心，重跑会处理整行";
+};
+canvas.addEventListener("pointerdown",e=>{
+ if(!boxing||space||e.button!==0)return;
+ e.preventDefault();e.stopPropagation();canvas.setPointerCapture(e.pointerId);
+ const inverse=canvas.getScreenCTM().inverse(), point=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(inverse);
+ const start=point(e),rect=shape("rect",{fill:"#0284c733",stroke:"#0284c7","stroke-width":4});
+ canvas.onpointermove=e=>{
+ const end=point(e);
+ for(const [k,v] of Object.entries({x:Math.min(start.x,end.x),y:Math.min(start.y,end.y),width:Math.abs(start.x-end.x),height:Math.abs(start.y-end.y)}))rect.setAttribute(k,v);
+ };
+ canvas.onpointerup=canvas.onpointercancel=e=>{
+ canvas.onpointermove(e);const b=rect.getBBox();rect.remove();
+ canvas.onpointermove=canvas.onpointerup=canvas.onpointercancel=null;
+ clearBox();renderSelection();
+ if(e.type==="pointercancel")return;
+ chosenLines=[...new Set(page.spans.filter(s=>{
+ const [x,y,r,t]=s.bbox;
+ return !s.excluded&&(x+r)/2>=b.x&&(x+r)/2<=b.x+b.width&&(y+t)/2>=b.y&&(y+t)/2<=b.y+b.height;
+ }).map(s=>s.line_idx))];
+ if(!chosenLines.length)return toast("未选中文字，请覆盖文字段中心");
+ $("localOption").disabled=false;$("localOption").textContent="框选的 "+chosenLines.length+" 行";
+ $("scope").value="selection";$("settings").open=true;$("boxTool").textContent="清除框选";
+ $("scope").scrollIntoView({block:"nearest"});draw();
+ };
+},true);
 function draw() {
   canvas.replaceChildren();
   if (!page) return;
@@ -560,6 +597,7 @@ function draw() {
       "stroke-dasharray":s.excluded?"6 4":"none",
       class: s === selected ? "selected" : s.confirmed ? "verified" : "",
     });
+    if(chosenLines.includes(s.line_idx))poly.style.strokeWidth="5px";
     polygons.set(s, poly);
     shape("title", {}, poly).textContent = s.author_name + "，第 " + (s.line_idx + 1) + " 行";
     poly.onclick = () => {
@@ -647,6 +685,7 @@ $("preset").onchange=()=>{
 };
 $("settings").addEventListener("input",e=>{if(e.target.matches("#mode,input[type=range]"))$("preset").value=""});
 function settings(defaults = false) {
+  clearBox();
   const params = {
     routing_mode: state.routing_mode,
     ...state.params,
@@ -776,11 +815,11 @@ $("reroute").onclick = () => {
   const scope = $("scope").value;
   const preserve = $("preserve").checked;
   const index = state.pages.findIndex((p) => p.page_id === page.page_id);
-  const count = { page: 1, following: state.pages.length - index, all: state.pages.length }[scope];
+  const count = { selection:1,page: 1, following: state.pages.length - index, all: state.pages.length }[scope];
   if (
     (!preserve || count > 1) &&
     !confirm(
-      "将重新识别 " +
+      scope==="selection"?"将清除框选的 "+chosenLines.length+" 行的人工改标和分界，可撤销。继续吗？":"将重新识别 " +
         count +
         " 张图片。" +
         (preserve ? "已人工编辑的行保持不变。" : "这些图片的人工改标和分界将被清除。") +
@@ -791,11 +830,11 @@ $("reroute").onclick = () => {
   mutate(
     pageURL(page.page_id) + "/reroute",
     {
-      scope,
+      scope,lines:scope==="selection"?chosenLines:undefined,
       preserve,
       ...readStrategy(),
     },
-    "已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
+    scope==="selection"?"已重跑框选行，可撤销":"已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
   );
 };
 $("undo").onclick = () =>
@@ -1273,6 +1312,7 @@ const breaks = {
   skip: "忽略此框",
 };
 function displayMode(next) {
+  clearBox();
   mode = next;
   main.classList.toggle("proof", mode === "proof");
   main.classList.toggle("preview", mode === "preview");

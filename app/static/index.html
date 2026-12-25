@@ -72,7 +72,7 @@
       <section>
         <nav>
           <button id="toggleLeft" title="切换图片栏">图片</button><b id="current"></b><i></i>
-          <button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
+          <button id="boxTool" title="拖框选择中心落在框内的文字段，按整行重跑">框选</button><button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
           ><button id="zoom" title="恢复适应宽度">100%</button><button id="plus" aria-label="放大">＋</button
           ><button id="toggleRight">工具</button>
         </nav>
@@ -150,7 +150,7 @@
           <label
             >应用范围
             <select id="scope">
-              <option value="page">仅当前图片</option>
+              <option value="selection" disabled id="localOption">请先框选</option><option selected value="page">仅当前图片</option>
               <option value="following">当前图片及后续图片</option>
               <option value="all">全部图片</option>
             </select></label
