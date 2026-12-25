@@ -96,6 +96,13 @@ class PageRerouteRequest(BaseModel):
     min_segment_len: int = Field(ge=1, le=1000)
 
 
+class Experiment(BaseModel):
+    page_id: str | None = None
+    reference: bool = False
+    reviewed: bool = False
+    params: PageRerouteRequest
+
+
 class MergeRequest(BaseModel):
     source_id: int
     target_id: int
@@ -251,6 +258,15 @@ def create_app(
         versioned = v and v == sess.pages[page_id].image_version
         policy = "private, max-age=86400, immutable" if versioned else "private, no-cache"
         return FileResponse(path=img_path, headers={"Cache-Control": policy})
+
+    @app.post("/api/experiment")
+    def experiment(req: Experiment, sess: HITLSession = Depends(current_session)):
+        from app.experiments import experiment
+        params = req.params.model_dump(exclude_none=True, exclude={"lines", "scope", "preserve"})
+        try:
+            return experiment(sess, req.page_id, params, reference=req.reference, reviewed=req.reviewed)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/api/pages/{page_id}/region")
     def region(page_id: str, req: Region, sess: HITLSession = Depends(current_session)):

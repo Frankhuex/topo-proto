@@ -1604,3 +1604,48 @@ $("bamboo").onclick = () =>
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   });
+
+function strategyLabel(p){
+ const title=(id,v)=>Array.from($(id).options).find(o=>o.value===v)?.text;
+ return [title("mode",p.routing_mode),title("matcher",p.matcher),title("policy",p.policy),
+ "新作者 "+p.novelty_threshold,"行内 "+p.switch_penalty,"跨行 "+p.cross_penalty,"最短 "+p.min_segment_len,"保留 "+p.trim_keep_ratio,"近邻 "+p.neighbors].join(" / ");
+}
+$("labOpen").onclick=()=>{
+ if(!page||busy||draft)return toast("请先选择图片并完成当前操作");
+ $("labConfig").textContent=strategyLabel(readStrategy());
+ $("reviewed").checked=false;
+ $("labStatus").textContent="";
+ $("labResult").replaceChildren();
+ $("lab").showModal();
+};
+$("labRun").onclick=()=>run(async()=>{
+ $("labStatus").textContent="正在独立预测…";
+ $("labRun").disabled=true;
+ try{
+ const result=await request("api/experiment",{page_id:$("labScope").value==="all"?null:page.page_id,reference:$("labSeed").value==="reference",reviewed:$("reviewed").checked,params:readStrategy()});
+ $("labStatus").textContent="完成 "+result.pages.length+" 页预测";
+ showExperiment(result);
+ }catch(e){$("labStatus").textContent=e.message}finally{$("labRun").disabled=false}
+});
+function showExperiment(result){
+ const root=$("labResult");root.replaceChildren();
+ const picker=node("select","",root);
+ result.pages.forEach((p,i)=>picker.add(new Option(p.name,i)));
+ const area=node("div","",root,"labBar");
+ picker.onchange=()=>{
+ area.replaceChildren();
+ const p=result.pages[picker.value];
+ for(const [title,spans] of [["人工真值",p.truth],["模型预测",p.predictions]]){
+ const col=node("div","",area,"labCol");
+ node("h3",title+" ("+spans.length+")",col);
+ const svg=shape("svg",{viewBox:[0,0,p.width,p.height].join(" ")},col);
+ shape("image",{href:imageURL(p),width:p.width,height:p.height},svg);
+ for(const s of spans){
+ const color=title==="人工真值"?s.color:"hsl("+(s.author_id*137.51%360)+" 76% 40%)";
+ const poly=shape("polygon",{points:s.polygon.join(" "),fill:color,stroke:color},svg);
+ shape("title",{},poly).textContent=title==="人工真值"?s.author_name:"预测组 "+s.author_id;
+ }
+ }
+ };
+ picker.onchange();
+}

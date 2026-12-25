@@ -51,3 +51,15 @@ def test_selection(studio):
     spans=r.json()["page"]["spans"]
     assert spans[1]==before and not spans[0]["confirmed"]
     assert c.post(URL,json=dict(PARAMS,scope="selection",lines=[])).status_code==400
+
+
+def test_lab(studio):
+    from app import writer_memory as wm
+    s,c=studio
+    before=s.serialize_page("demo_p1")
+    data=dict(page_id="demo_p1",params=PARAMS)
+    first=c.post("/api/experiment",json=data).json()["pages"][0]
+    assert not first["truth"] and before==s.serialize_page("demo_p1")
+    wm.confirm(s,"demo_p1")
+    second=c.post("/api/experiment",json=data).json()["pages"][0]
+    assert len(second["truth"])==2 and first["predictions"]==second["predictions"]

@@ -56,7 +56,7 @@
     <div id="modes" hidden>
       <button id="annotationTab" class="active">作者标注</button>
       <button id="proofTab">正文校对</button>
-      <button id="previewTab">阅读预览</button>
+      <button id="labOpen">算法实验</button><button id="previewTab">阅读预览</button>
       <i></i><button id="bamboo">下载 BambooPress JSON</button>
     </div>
     <main hidden>
@@ -270,5 +270,17 @@
     </dialog>
     <div id="help" role="tooltip" hidden></div>
     <div id="toast" role="status" hidden></div>
-  </body>
+  <dialog id="lab">
+<button data-close style="float:right">返回调参</button><h2>算法实验</h2>
+<p>使用右侧识别设置独立预测，不写回工程。默认只将已确认的文字段作为真值。排除行不参与。</p>
+<p id="labConfig"></p>
+<div class="labBar">
+<select id="labScope"><option value="page">当前图片</option><option value="all">整本书</option></select>
+<select id="labSeed"><option value="cold">空作者库</option><option value="reference">参考库和其他页已确认笔迹</option></select>
+<label><input id="reviewed" type="checkbox">我已核对选定范围的全部标注，全部用于评分</label>
+<button id="labRun" class="primary">运行实验</button>
+</div>
+<p id="labStatus" role="status"></p>
+<div id="labResult"></div></dialog>
+</body>
 </html>

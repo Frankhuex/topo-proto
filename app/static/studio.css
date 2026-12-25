@@ -967,3 +967,8 @@ polygon.verified {
   display: block;
   margin: 10px 0 18px;
 }
+#lab{width:1120px;max-height:90vh;overflow:auto}
+.labBar{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.labBar select,#lab select{width:auto;max-width:100%}
+.labCol{flex:1;min-width:min(280px,100%)}
+.labCol svg{display:block;width:100%}
