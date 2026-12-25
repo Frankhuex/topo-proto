@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TopoProto 手写标注工作台</title>
-    <link rel="stylesheet" href="studio.css?v=12" />
-    <script defer src="studio.js?v=12"></script>
+    <link rel="stylesheet" href="studio.css?v=13" />
+    <script defer src="studio.js?v=13"></script>
   </head>
   <body>
     <header>
@@ -330,20 +330,39 @@
       <h2>算法实验</h2>
       <p>使用右侧识别设置独立预测，不写回工程。默认只将已确认的文字段作为真值。排除行不参与。</p>
       <p id="labConfig"></p>
-      <div class="labBar">
-        <select id="labScope">
-          <option value="page">当前图片</option>
-          <option value="all">整本书</option>
-        </select>
-        <select id="labSeed">
-          <option value="cold">空作者库</option>
-          <option value="reference">参考库和其他页已确认笔迹</option>
-        </select>
-        <label><input id="reviewed" type="checkbox" />我已核对选定范围的全部标注，全部用于评分</label>
-        <label title="从原图额外提取半宽笔迹，与原特征等权融合。首次运行较慢。"
-          ><input id="multiscale" type="checkbox" />双尺度特征（实验）</label
-        >
-        <label><input id="compare" type="checkbox" />同时比较五种分段</label>
+      <div id="labOptions">
+        <div class="labFields">
+          <div>
+            <label for="labScope">识别范围</label>
+            <select id="labScope" aria-describedby="scopeHint">
+              <option value="page">当前图片</option>
+              <option value="all">整本书</option>
+            </select>
+            <small id="scopeHint"></small>
+          </div>
+          <div>
+            <label for="labSeed">识别前可用的作者笔迹</label>
+            <select id="labSeed" aria-describedby="seedHint">
+              <option value="cold">从空作者库开始</option>
+              <option value="reference">参考库和其他页已确认的笔迹</option>
+            </select>
+            <small id="seedHint"></small>
+          </div>
+        </div>
+        <div class="labFields">
+          <div>
+            <b>评分依据</b>
+            <label><input id="reviewed" type="checkbox" />我已核对所选范围的全部标注</label>
+            <small id="reviewHint" aria-live="polite"></small>
+          </div>
+          <div>
+            <b>识别选项（可多选）</b>
+            <label><input id="multiscale" type="checkbox" />使用双尺度特征</label>
+            <small>额外看更短的笔迹，适合试验署名和短句。首次运行较慢。</small>
+            <label><input id="compare" type="checkbox" />比较五种分段方式</label>
+            <small>勾选后用相同设置分别跑五次，否则只跑当前方式。</small>
+          </div>
+        </div>
         <button id="labRun" class="primary">运行实验</button>
       </div>
       <p id="labStatus" role="status"></p>

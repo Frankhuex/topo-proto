@@ -1712,10 +1712,29 @@ function strategyLabel(p) {
     "近邻 " + p.neighbors,
   ].join(" / ");
 }
+function explainExperiment() {
+  const all = $("labScope").value === "all";
+  $("scopeHint").textContent = all ? "按页序识别全书，前页的预测可影响后页。" : "只重新识别正在查看的这张图片。";
+  $("labSeed").options[1].text = all ? "仅使用导入的参考库" : "参考库和其他页已确认的笔迹";
+  $("seedHint").textContent = $("labSeed").value === "cold"
+    ? "从零区分作者，不读取现有作者笔迹。"
+    : all
+      ? "全书都参与测试，没有其他页可供参考。未导入参考库时请选择空库。"
+      : "可参考本书其他页已确认的笔迹和导入的参考库，当前页标注只用于评分。";
+  $("reviewHint").textContent = $("reviewed").checked
+    ? (all ? "全书" : "当前图片") + "所有未排除的标注都将作为正确答案，包括未逐段确认的标注。"
+    : "只用已确认的文字段评分。没有确认过的段落时只展示预测。此项不影响识别结果。";
+}
+$("labScope").onchange = () => {
+  $("reviewed").checked = false;
+  explainExperiment();
+};
+$("labSeed").onchange = $("reviewed").onchange = explainExperiment;
 $("labOpen").onclick = () => {
   if (!page || busy || draft) return toast("请先选择图片并完成当前操作");
   $("labConfig").textContent = strategyLabel(readStrategy());
   $("reviewed").checked = false;
+  explainExperiment();
   $("labStatus").textContent = "";
   $("labResult").replaceChildren();
   $("compare").checked = false;
