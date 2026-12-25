@@ -1090,7 +1090,7 @@ class HITLSession:
                     edited_lines=set(pm.get("edited_lines", [])),
                     routing_params={
                         key: pm["routing_params"][key]
-                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len", "cross_penalty")
+                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len", "cross_penalty", "trim_keep_ratio")
                         if key in pm.get("routing_params", {})
                     },
                     image_width=det_res.image_width,

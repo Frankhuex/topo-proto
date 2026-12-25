@@ -100,6 +100,8 @@
         </details>
         <details id="settings">
           <summary>识别设置</summary>
+          <label>场景预设<select id="preset"><option value="">自定义</option><option value="book">连续正文</option><option value="mixed">行内换人</option><option value="sign">独立署名</option><option value="similar">相似笔迹</option></select></label>
+          <small>预设仅供试验。提高新作者阈值更容易分出新人，也可能拆散同一人。</small>
           <label
             >识别方式<button
               class="info"
@@ -120,7 +122,7 @@
               data-help="同一个人的字被切得太碎时，试着调高。调低后更容易发现短暂的换人。"
             >
               i</button
-            ><output></output><input id="penalty" type="range" min="0.6" max="4.5" step="0.1"
+            ><output></output><input id="penalty" type="range" min="0" max="10" step="0.1"
           /></label>
           <label id="crossRow">跨行切换惩罚<button class="info" data-help="数值越低，越允许在换行处换人。">i</button><output></output><input type="range" min="0" max="10" step="0.05" id="cross" /></label>
           <label
@@ -129,7 +131,7 @@
               data-help="调高后，笔迹必须更像才会归给已有作者。如果同一人被识别成好几位，可适当调低。"
             >
               i</button
-            ><output></output><input id="threshold" type="range" min="0.2" max="0.8" step="0.01"
+            ><output></output><input id="threshold" type="range" min="0.05" max="0.95" step="0.01"
           /></label>
           <label class="segment"
             >最短连续片段<button
@@ -137,8 +139,11 @@
               data-help="每段至少包含多少个分析窗口。调大可减少碎片，但短短几个字的换人可能被忽略。"
             >
               i</button
-            ><output></output><input id="minimum" type="range" min="2" max="8"
+            ><output></output><input id="minimum" type="range" min="1" max="20"
           /></label>
+          <details><summary>高级设置</summary>
+          <label id="trimRow">笔迹保留比例<button class="info" data-help="调低可减少异常笔迹影响，调高会保留更多细节。逐窗模式不使用。">i</button><output></output><input id="trim" type="range" min=".1" max="1" step=".05"></label>
+          </details>
           <label
             >应用范围
             <select id="scope">

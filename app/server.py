@@ -80,6 +80,7 @@ class PageRerouteRequest(BaseModel):
     scope: Literal["page", "following", "all"] = "page"
     preserve: bool = True
     routing_mode: Literal["token", "segment", "whole", "line", "topo"]
+    trim_keep_ratio: float | None = Field(default=None, ge=.1, le=1)
     cross_penalty: float | None = Field(default=None, ge=0, le=10)
     novelty_threshold: float = Field(ge=0, le=1)
     switch_penalty: float = Field(ge=0, le=100)

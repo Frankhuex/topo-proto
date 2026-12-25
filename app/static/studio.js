@@ -618,12 +618,32 @@ function draw() {
     preview();
   };
 }
+function readStrategy(){
+ return {
+      routing_mode: $("mode").value,
+      cross_penalty: Number($("cross").value),
+      novelty_threshold: Number($("threshold").value),
+      switch_penalty: Number($("penalty").value),
+      min_segment_len: Number($("minimum").value),
+ trim_keep_ratio:Number($("trim").value),
+ };
+}
+$("preset").onchange=()=>{
+ const values={book:["segment",2.2,.52,4],mixed:["line",.5,.55,2],sign:["whole",2.2,.6,1],similar:["topo",1,.65,3]}[$("preset").value];
+ if(!values)return;
+ ["mode","penalty","threshold","minimum","trim","cross"].forEach((id,i)=>{
+ const el=$(id); el.value=[...values,.7,1.1][i];el.oninput?.()
+ });
+ $("mode").onchange();
+};
+$("settings").addEventListener("input",e=>{if(e.target.matches("#mode,input[type=range]"))$("preset").value=""});
 function settings(defaults = false) {
   const params = {
     routing_mode: state.routing_mode,
     ...state.params,
     ...(defaults ? {} : page?.routing_params),
   };
+  $("preset").value=""; $("trim").value=params.trim_keep_ratio??.7;
   $("mode").value = params.routing_mode;
   $("cross").value = params.cross_penalty ?? 1.1;
   $("penalty").value = params.switch_penalty;
@@ -640,6 +660,7 @@ function settings(defaults = false) {
   }
   $("mode").onchange = () => {
     document.querySelectorAll(".segment").forEach(el => el.hidden = ["token","whole"].includes($("mode").value));
+    $("trimRow").hidden=$("mode").value==="token";
     $("crossRow").hidden = $("mode").value !== "topo";
   };
   $("mode").onchange();
@@ -760,11 +781,7 @@ $("reroute").onclick = () => {
     {
       scope,
       preserve,
-      routing_mode: $("mode").value,
-      cross_penalty: Number($("cross").value),
-      novelty_threshold: Number($("threshold").value),
-      switch_penalty: Number($("penalty").value),
-      min_segment_len: Number($("minimum").value),
+      ...readStrategy(),
     },
     "已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
   );
