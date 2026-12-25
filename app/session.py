@@ -75,6 +75,7 @@ class PageState:
     display_name: str = ""
     routing_params: dict[str, Any] = field(default_factory=dict)
 
+    region_types: dict[int,str] = field(default_factory=dict)
     edited_lines: set[int] = field(default_factory=set)
     # Manual human overrides: (line_idx, round(x_start, 1), round(x_end, 1)) -> author_id
     manual_overrides: dict[tuple[int, float, float], int] = field(default_factory=dict)
@@ -405,8 +406,12 @@ class HITLSession:
                 st.edited_lines.clear()
                 st.routing_params.clear()
 
-        for pid in self.page_order:
-            self._route_single_page(self.pages[pid], update_memory=True)
+        if any(wm.excluded(p) for p in self.pages.values()):
+            self.pages.update(wm.predict(self, self.page_order, self.router.memory))
+            wm.replay(self)
+        else:
+            for pid in self.page_order:
+                self._route_single_page(self.pages[pid], update_memory=True)
 
     # ---------------- HITL Operations & Undo ----------------
 
@@ -429,6 +434,7 @@ class HITLSession:
                 pid: {
                     "display_name": st.display_name,
                     "routing_params": st.routing_params.copy(),
+                    "region_types": st.region_types.copy(),
                     "edited_lines": st.edited_lines.copy(),
                     "labels": st.labels.copy(),
                     "confidences": st.confidences.copy(),
@@ -468,6 +474,7 @@ class HITLSession:
                 st = self.pages[pid]
                 st.display_name = p_snap["display_name"]
                 st.routing_params = p_snap["routing_params"]
+                st.region_types = p_snap["region_types"]
                 st.edited_lines = p_snap["edited_lines"]
                 st.labels = p_snap["labels"]
                 st.confidences = p_snap["confidences"]
@@ -687,6 +694,8 @@ class HITLSession:
             ys = [p[1] for p in pts]
             spans_out.append(
                 {
+                    "region_type": st.region_types.get(sp.line_idx,"body"),
+                    "excluded": sp.line_idx in wm.excluded(st),
                     "span_idx": idx,
                     "confirmed": wm.confirmed(st, sp),
                     "sample_status": sources.get(wm.key(sp), {}).get("status"),
@@ -789,6 +798,8 @@ class HITLSession:
             page_ser = self.serialize_page(pid)
             img_rgb = load_image_rgb(st.image_path) if with_ocr_text else None
             for sp in page_ser["spans"]:
+                if sp["excluded"]:
+                    continue
                 text_val: str | None = None
                 if with_ocr_text and img_rgb is not None and ocr_engine is not None:
                     crop = unwarp_line_polygon(
@@ -877,6 +888,7 @@ class HITLSession:
                         "image_filename": img_fname,
                         "display_name": st.display_name or pid,
                         "routing_params": st.routing_params,
+                        "region_types": st.region_types,
                         "edited_lines": sorted(st.edited_lines),
                         "image_width": st.image_width,
                         "image_height": st.image_height,
@@ -1090,6 +1102,7 @@ class HITLSession:
                     page_id=pid,
                     image_path=img_disk_path,
                     display_name=pm.get("display_name") or pid,
+                    region_types={int(k):v for k,v in pm.get("region_types",{}).items()},
                     edited_lines=set(pm.get("edited_lines", [])),
                     routing_params={
                         key: pm["routing_params"][key]

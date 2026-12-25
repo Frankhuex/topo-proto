@@ -30,3 +30,13 @@ def test_freeze(studio,method):
     before=s.router.memory.to_dict()
     r=c.post(URL,json=dict(PARAMS,matcher=method,policy="frozen",preserve=False))
     assert r.status_code==200 and before==s.router.memory.to_dict()
+
+
+def test_noise(studio):
+    from app import manuscript
+    s,c=studio
+    r=c.post("/api/pages/demo_p1/region",json=dict(line=0,kind="bleed"))
+    assert r.json()["page"]["spans"][0]["excluded"]
+    assert all(row["line_idx"]!=0 for row in s.writer_samples)
+    s.load_project_zip(s.export_project_zip())
+    assert len(list(manuscript.sources(s)))==1

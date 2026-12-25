@@ -450,6 +450,14 @@ function renderSelection() {
   if (!selected) return;
   const s = selected;
   node("h2", "第 " + (s.line_idx + 1) + " 行，" + s.author_name, box);
+  if(!draft){
+    const label=node("label","整行类型",box);
+    const kind=node("select","",label);kind.id="regionKind";
+    for(const [key,text] of Object.entries({body:"正文",signature:"署名",title:"标题",note:"批注",print:"背景印刷（排除）",bleed:"透墨（排除）",other:"其他噪声（排除）"}))kind.add(new Option(text,key));
+    kind.value=s.region_type;
+    kind.onchange=()=>mutate(pageURL(page.page_id)+"/region",{line:s.line_idx,kind:kind.value},"已更新整行分类");
+    if(s.excluded){node("small","该行不参与学习、识别和排版。恢复正文可重新使用。",box);return}
+  }
   const sampleInfo = {
     human: "已确认，使用 " + s.sample_windows + " 个窗口学习",
     automatic: "自动样本，使用 " + s.sample_windows + " 个窗口学习",
@@ -547,8 +555,9 @@ function draw() {
   for (const s of page.spans) {
     const poly = shape("polygon", {
       points: s.polygon.join(" "),
-      fill: s.color,
-      stroke: s.color,
+      fill: s.excluded?"#64748b":s.color,
+      stroke: s.excluded?"#64748b":s.color,
+      "stroke-dasharray":s.excluded?"6 4":"none",
       class: s === selected ? "selected" : s.confirmed ? "verified" : "",
     });
     polygons.set(s, poly);

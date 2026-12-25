@@ -25,6 +25,11 @@ from app.session import HITLSession
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+class Region(BaseModel):
+    line: int
+    kind: Literal["body","signature","title","note","print","bleed","other"]
+
+
 class ConfirmWriter(BaseModel):
     span_idx: int | None = Field(default=None, ge=0)
     value: bool = True
@@ -245,6 +250,16 @@ def create_app(
         versioned = v and v == sess.pages[page_id].image_version
         policy = "private, max-age=86400, immutable" if versioned else "private, no-cache"
         return FileResponse(path=img_path, headers={"Cache-Control": policy})
+
+    @app.post("/api/pages/{page_id}/region")
+    def region(page_id: str, req: Region, sess: HITLSession = Depends(current_session)):
+        page = sess.pages.get(page_id)
+        if not page or not any(s.line_idx == req.line for s in page.spans):
+            raise HTTPException(404, "未找到检测行")
+        sess._push_undo_snapshot()
+        page.region_types[req.line] = req.kind
+        wm.replay(sess)
+        return {"state": sess.serialize_state(), "page": sess.serialize_page(page_id)}
 
     @app.post("/api/pages/{page_id}/reroute")
     def reroute_pages(page_id: str, req: PageRerouteRequest, sess: HITLSession = Depends(current_session)) -> dict[str, Any]:
