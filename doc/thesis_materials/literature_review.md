@@ -41,6 +41,8 @@ Our question is whether using contiguous segments as memory updates can reduce f
 
 ## 3. Domain C: Unsupervised Skill Segmentation & Discrete Codebooks in Embodied / VLA Robotics
 
+See the [research decision and reading list](VLA_RESEARCH_DECISION.md) for the prototype vs. full-memory experiment, failure analysis and frozen VLA probes.
+
 ### Representative Literature
 | Paper / System | Venue / Year | Core Mechanism | Benchmarks | Experimental Objective | Key Limitation / Gap |
 | :--- | :--- | :--- | :--- | :--- | :--- |
