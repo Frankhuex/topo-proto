@@ -1880,7 +1880,7 @@ function showExperiment(result) {
   const root = $("labResult");
   root.replaceChildren();
   node("p", result.time + " / " + strategyLabel(result.params), root);
-  const picker = node("select", "", root);
+  const picker = node("select", "", node("label", "图片名称", root));
   result.pages.forEach((p, i) => picker.add(new Option(p.name, i)));
   const area = node("div", "", root, "labBar");
   picker.onchange = () => {
