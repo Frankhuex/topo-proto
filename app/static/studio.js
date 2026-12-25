@@ -771,6 +771,7 @@ function bindStrategy(root, $) {
   }
   const compareAll = () => root.id === "labStrategy" && document.getElementById("compare").checked;
   $("mode").onchange = () => {
+    $("mode").closest("label").hidden = compareAll();
     root
       .querySelectorAll(".segment")
       .forEach((el) => (el.hidden = !compareAll() && ["token", "whole"].includes($("mode").value)));
@@ -782,7 +783,12 @@ function bindStrategy(root, $) {
 
 bindStrategy(fields, $);
 bindStrategy($("labStrategy"), labControl);
-$("compare").onchange = () => labControl("mode").onchange();
+$("compare").onchange = () => {
+  labControl("mode").onchange();
+  $("compareHint").textContent = $("compare").checked
+    ? "将依次运行全局、行级、整行、拓扑和逐窗识别。下方显示所有参数，各方式只使用适用的参数。"
+    : "默认只跑下方选中的识别方式。勾选后依次运行五种方式。";
+};
 function writeStrategy(root, $, params) {
   $("preset").value = "";
   $("trim").value = params.trim_keep_ratio ?? 0.7;
@@ -1744,15 +1750,70 @@ function explainExperiment() {
       : all
         ? "全书都参与测试，没有其他页可供参考。未导入参考库时请选择空库。"
         : "可参考本书其他页已确认的笔迹和导入的参考库，当前页标注只用于评分。";
-  $("reviewHint").textContent = $("reviewed").checked
-    ? (all ? "全书" : "当前图片") + "所有未排除的标注都将作为正确答案，包括未逐段确认的标注。"
-    : "只用已确认的文字段评分。没有确认过的段落时只展示预测。此项不影响识别结果。";
+  showScoring();
 }
+
+let scoreCounts,
+  countVersion = 0;
+function showScoring() {
+  const all = $("reviewed").checked;
+  const hint = $("reviewHint");
+  $("confirmedCount").textContent = scoreCounts ? scoreCounts.confirmed + " 段" : "";
+  $("allCount").textContent = scoreCounts ? scoreCounts.total + " 段" : "";
+  if (!scoreCounts) {
+    hint.textContent = all
+      ? "请先核对所有标注，否则旧的识别错误也会被当成正确答案。"
+      : "未确认的段落仍会识别，但不计分。";
+    return;
+  }
+  const { confirmed, total } = scoreCounts;
+  if (!total) hint.textContent = "没有可评分的文字段，已排除的行不参与。";
+  else if (confirmed === total) hint.textContent = "所有段落均已确认，两种选项的评分相同。";
+  else if (all)
+    hint.textContent =
+      "其中 " + (total - confirmed) + " 段未确认。只有你已逐段核对过，才适合把它们当成正确答案。";
+  else if (!confirmed)
+    hint.textContent = "还没有已确认的标注，本次只展示预测，不计算准确率。可先在作者标注页确认已核对的段落。";
+  else
+    hint.textContent =
+      "共识别 " +
+      total +
+      " 段对应的区域，只对照已确认的 " +
+      confirmed +
+      " 段。其余 " +
+      (total - confirmed) +
+      " 段不计分。";
+}
+async function countScoring() {
+  const version = ++countVersion;
+  const counts = { total: 0, confirmed: 0 };
+  scoreCounts = null;
+  showScoring();
+  const pages = $("labScope").value === "all" ? state.pages : [page];
+  try {
+    for (const item of pages) {
+      const data = item.page_id === page.page_id ? page : await request(pageURL(item.page_id));
+      if (version !== countVersion) return;
+      for (const span of data.spans) {
+        if (span.excluded) continue;
+        counts.total++;
+        if (span.confirmed) counts.confirmed++;
+      }
+    }
+    scoreCounts = counts;
+    showScoring();
+  } catch {
+    if (version === countVersion) $("reviewHint").textContent += " 暂时无法统计段数。";
+  }
+}
+$("lab").addEventListener("close", () => ++countVersion);
 $("labScope").onchange = () => {
-  $("reviewed").checked = false;
+  $("confirmedOnly").checked = true;
   explainExperiment();
+  countScoring();
 };
-$("labSeed").onchange = $("reviewed").onchange = explainExperiment;
+$("labSeed").onchange = explainExperiment;
+$("confirmedOnly").onchange = $("reviewed").onchange = showScoring;
 let labInitialized = false;
 $("labReset").onclick = () => {
   writeStrategy($("labStrategy"), labControl, {
@@ -1771,9 +1832,8 @@ $("labOpen").onclick = () => {
     $("labSeed").value = "cold";
     $("labScope").value = "page";
   }
-  labControl("mode").onchange();
-  $("reviewed").checked = false;
-  explainExperiment();
+  $("compare").onchange();
+  $("labScope").onchange();
   $("labStatus").textContent = "";
   $("labResult").replaceChildren();
   historyRows();

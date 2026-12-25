@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TopoProto 手写标注工作台</title>
-    <link rel="stylesheet" href="studio.css?v=15" />
-    <script defer src="studio.js?v=15"></script>
+    <link rel="stylesheet" href="studio.css?v=16" />
+    <script defer src="studio.js?v=16"></script>
   </head>
   <body>
     <header>
@@ -335,8 +335,6 @@
         在这里调参并运行实验。关闭弹窗后参数会保留到退出工程为止，不会改变标注设置或覆盖标注。排除行不参与。
       </p>
       <div id="labOptions">
-        <div class="labHead"><b>实验参数</b><button id="labReset">恢复默认参数</button></div>
-        <div id="labStrategy"></div>
         <div class="labFields">
           <div>
             <label for="labScope">识别范围</label>
@@ -355,20 +353,33 @@
             <small id="seedHint"></small>
           </div>
         </div>
+        <div class="labHead"><b>实验参数</b><button id="labReset">恢复默认参数</button></div>
         <div class="labFields">
           <div>
-            <b>评分依据</b>
-            <label><input id="reviewed" type="checkbox" />我已核对所选范围的全部标注</label>
-            <small id="reviewHint" aria-live="polite"></small>
+            <label><input id="compare" type="checkbox" />比较五种分段方式</label>
+            <small id="compareHint">默认只跑下方选中的识别方式。勾选后依次运行五种方式。</small>
           </div>
           <div>
-            <b>识别选项（可多选）</b>
             <label><input id="multiscale" type="checkbox" />使用双尺度特征</label>
             <small>额外看更短的笔迹，适合试验署名和短句。首次运行较慢。</small>
-            <label><input id="compare" type="checkbox" />比较五种分段方式</label>
-            <small>勾选后用相同设置分别跑五次，否则只跑当前方式。</small>
           </div>
         </div>
+        <div id="labStrategy"></div>
+        <fieldset id="labScoring">
+          <legend>用哪些作者标注给预测打分？</legend>
+          <small>模型先独立识别，再和这里选的答案对照。换一个选项只会改变评分和错误高亮。</small>
+          <label
+            ><input type="radio" name="scoreSource" id="confirmedOnly" checked />只用已确认的标注（推荐）<span
+              id="confirmedCount"
+            ></span
+          ></label>
+          <label
+            ><input type="radio" name="scoreSource" id="reviewed" />使用全部标注，包括未确认的<span
+              id="allCount"
+            ></span
+          ></label>
+          <small id="reviewHint" aria-live="polite"></small>
+        </fieldset>
         <div id="labActions"><button id="labRun" class="primary">运行实验</button></div>
       </div>
       <p id="labStatus" role="status"></p>

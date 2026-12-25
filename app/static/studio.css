@@ -1073,3 +1073,24 @@ nav {
   background: white;
   border-top: 1px solid var(--edge);
 }
+#labScoring {
+  margin: 16px 0 4px;
+  padding: 12px 16px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  min-width: 0;
+}
+#labScoring legend,
+#labScoring span {
+  font-weight: 600;
+}
+#labScoring label {
+  margin: 10px 0;
+}
+#labScoring small {
+  display: block;
+  line-height: 1.6;
+}
+#labScoring:has(#reviewed:checked) #reviewHint {
+  color: #984500;
+}
