@@ -1,0 +1,24 @@
+from fastapi.testclient import TestClient
+import pytest
+from app.server import create_app
+from test_hitl_and_metrics import _build_synthetic_session
+
+
+@pytest.fixture
+def studio(tmp_path):
+    s = _build_synthetic_session(tmp_path)
+    s.upload_dir = tmp_path / "uploads"
+    return s, TestClient(create_app(session=s, cloud_dir=tmp_path / "cloud"))
+
+
+PARAMS = dict(routing_mode="line", novelty_threshold=.52, switch_penalty=2.2, min_segment_len=4)
+URL = "/api/pages/demo_p1/reroute"
+
+
+@pytest.mark.parametrize("mode", ["line", "whole", "topo", "segment", "token"])
+def test_modes(studio, mode):
+    s, c = studio
+    r = c.post(URL, json=dict(PARAMS, routing_mode=mode, cross_penalty=.25))
+    assert r.status_code == 200 and len(r.json()["page"]["spans"]) == 2
+    s.load_project_zip(s.export_project_zip())
+    assert s.pages["demo_p1"].routing_params["cross_penalty"] == .25

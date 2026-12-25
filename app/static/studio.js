@@ -625,6 +625,7 @@ function settings(defaults = false) {
     ...(defaults ? {} : page?.routing_params),
   };
   $("mode").value = params.routing_mode;
+  $("cross").value = params.cross_penalty ?? 1.1;
   $("penalty").value = params.switch_penalty;
   $("minimum").value = params.min_segment_len;
   $("threshold").value = params.novelty_threshold;
@@ -637,8 +638,10 @@ function settings(defaults = false) {
     el.oninput = () => (el.previousElementSibling.value = el.value);
     el.oninput();
   }
-  $("mode").onchange = () =>
-    document.querySelectorAll(".segment").forEach((el) => (el.hidden = $("mode").value === "token"));
+  $("mode").onchange = () => {
+    document.querySelectorAll(".segment").forEach(el => el.hidden = ["token","whole"].includes($("mode").value));
+    $("crossRow").hidden = $("mode").value !== "topo";
+  };
   $("mode").onchange();
 }
 const help = $("help");
@@ -758,6 +761,7 @@ $("reroute").onclick = () => {
       scope,
       preserve,
       routing_mode: $("mode").value,
+      cross_penalty: Number($("cross").value),
       novelty_threshold: Number($("threshold").value),
       switch_penalty: Number($("penalty").value),
       min_segment_len: Number($("minimum").value),

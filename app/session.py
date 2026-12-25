@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from adapters.handwriting import strategies
 from app import author_colors, manuscript, writer_memory as wm
 
 import cv2
@@ -324,10 +325,7 @@ class HITLSession:
             router = copy.copy(self.router)
             for key, value in state.routing_params.items():
                 setattr(router, key, value)
-        res = router.route(
-            TokenBatch(state.embeddings, edges, weights),
-            update_memory=update_memory,
-        )
+        res = strategies.route(router, TokenBatch(state.embeddings, edges, weights), state.patches, update_memory)
         locked_lines = state.edited_lines | {key[0] for key in state.manual_overrides}
         locked = [copy.copy(sp) for sp in state.spans if sp.line_idx in locked_lines]
         if locked and len(state.labels) == len(state.patches):
@@ -357,13 +355,13 @@ class HITLSession:
 
     def reroute_pages(
         self, page_id: str, scope: str, preserve: bool, routing_mode: str,
-        novelty_threshold: float, switch_penalty: float, min_segment_len: int,
+        novelty_threshold: float, switch_penalty: float, min_segment_len: int, **extra,
     ) -> None:
         """Stage updates against private memory, then commit as one undoable operation."""
         start = self.page_order.index(page_id)
         targets = {"page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
         params = dict(routing_mode=routing_mode, novelty_threshold=novelty_threshold,
-                      switch_penalty=switch_penalty, min_segment_len=min_segment_len)
+                      switch_penalty=switch_penalty, min_segment_len=min_segment_len, **extra)
         base = self.router.memory
         if not preserve:
             # Discard samples from lines about to be reset before predicting them.
@@ -1092,7 +1090,7 @@ class HITLSession:
                     edited_lines=set(pm.get("edited_lines", [])),
                     routing_params={
                         key: pm["routing_params"][key]
-                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len")
+                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len", "cross_penalty")
                         if key in pm.get("routing_params", {})
                     },
                     image_width=det_res.image_width,

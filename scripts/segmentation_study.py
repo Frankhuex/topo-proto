@@ -13,6 +13,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from adapters.handwriting.graph_builder import aggregate_overlapping_patches, build_reading_order_graph
+from adapters.handwriting.strategies import weighted_dp
 from adapters.handwriting.metrics import compute_diarization_metrics
 from adapters.handwriting.schemas import TextPatchBox, AuthorSpan
 from core import (DynamicPrototypeMemory, SpatioTemporalPrototypeRouter, TokenBatch,
@@ -50,28 +51,6 @@ def load(path):
                            pages=len(pages), windows=sum(len(p.patches) for p in pages),
                            regions=sum(len(p.truth) for p in pages),
                            print_regions=sum(s.author_id in bg for p in pages for s in p.truth))
-
-
-def weighted_dp(x, lines, inner, across, minimum=4):
-    """Cost of a cut depends on whether it crosses a physical line boundary."""
-    n = len(x)
-    if n < 2 * minimum:
-        return [(0, n)]
-    prefix = np.vstack([np.zeros(x.shape[1]), np.cumsum(l2_normalize(x), axis=0, dtype=np.float64)])
-    cost = np.full(n+1, np.inf)
-    cost[0] = 0
-    prev = np.zeros(n+1, int)
-    penalty = np.r_[0., np.where(lines[1:] != lines[:-1], across, inner)]
-    for b in range(minimum, n+1):
-        a = np.arange(b-minimum+1)
-        total = cost[a] + penalty[a] + (b-a - np.linalg.norm(prefix[b]-prefix[a], axis=1))
-        prev[b] = total.argmin()
-        cost[b] = total[prev[b]]
-    result = []
-    while n:
-        result.append((int(prev[n]), n))
-        n = int(prev[n])
-    return result[::-1]
 
 
 def split(x, lines, mode, value, minimum=4):
