@@ -129,3 +129,14 @@ uv run python -m scripts.evaluate_writer_feedback path/to/verified.topo.zip
 ## Step 4e.2 分段实验
 
 将每本已核实的独立工程 ZIP 各一份放入 outputs/4e/ablation/input，运行 `bash scripts/07_run_segmentation_study.sh`。输入须使用同一编码器和 64/256/64 窗口规格。脚本只用缓存特征、窗口几何预测，按工程整书评分。输出目录包含 report.html、scores.csv、summary.csv、leave_one_book_out.csv 和记录归档摘要的 manifest.json。不要混入重复副本。实验不改工作台配置。
+
+## Step 5.1–5.2 短笔迹编码器实验
+
+在仓库根目录运行。先用已有的 HWDB 2.0 train/test 清单与图像训练短笔迹组及配对对照，再用同一协议评测线上、对照、短笔迹三份权重。
+
+```bash
+bash scripts/08_train_short_ink.sh
+bash scripts/09_benchmark_encoder.sh
+```
+
+默认使用 outputs/step5/s42。重新训练请给两条命令指定相同的新 RUN_ID，避免覆盖。训练脚本支持 SEED 和 EPOCHS。完整评测需要本地私人快照 outputs/4e/ablation/input 下四书及 outputs/4e/wzy/v2.zip，不修改 32001 在线权重或任何工程。详见[协议和结果](doc/thesis_materials/step5/README.md)。

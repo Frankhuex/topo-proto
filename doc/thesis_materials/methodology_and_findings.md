@@ -117,3 +117,9 @@ For each discovered segment $S_m = [s_m, s_{m+1})$:
 全局 3.3、阈值 0.64 的多原型、单中心及 1-NN 在四书上均达到 93.95%，但数学2 只有 76.19%。固定全局 2.2、阈值 0.52，切换单中心后从 86.39% 到 90.82%，增益仅来自道夫。按三书宏平均选主扫描配置，同分取枚举首项，余书验证的四折均值 80.25%。四书均参与开发，作者也有重合，留书检验仅说明参数敏感性，不能当作未见作者泛化结果。
 
 四处真切换均在生物节选，所在行分别有 6、8、6、10 个窗口。行级最短段长 4 使两处无法切开。改为最短 2、惩罚 0.25 后命中 3 处却误切 53 处。仅减小段长而保持 2.2 时仍未命中。新增样本应独立留出，分开统计短侧长度、作者对及误切率。
+
+## Step 5.1–5.2 Paired short-ink intervention
+
+[Protocol, snapshot identifiers and results](step5/README.md). The same 336 training writers, 15-epoch schedule and seeded sampling streams are used twice. The intervention occasionally replaces the unaugmented patch with a contiguous, native-scale fragment on a background canvas. Both groups receive the original appearance perturbations. The deployed checkpoint remains a separate historical reference. New manuscript defects are evaluated individually and disabled during this comparison.
+
+Use three separate endpoints. First measure nearest-neighbor retrieval with controlled query width. Second measure natural short queries against known authors in the same book, reporting signature counts and the number of eligible samples. Third measure cold-start attribution with unchanged global segmentation. The first two endpoints assume a labeled gallery. The last must discover identities online. All manuscript features are recomputed from the frozen scans. Neither validation writers used for checkpoint selection nor previously explored manuscripts constitute a new blind test.

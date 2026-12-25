@@ -131,7 +131,7 @@ class HandwritingStyleAugment:
         # 6. Random low-resolution scan simulation (matches shengwu_p36~p38!)
         if rng.random() < 0.40:
             low_h = int(rng.integers(28, 52))
-            low_w = max(32, int(round(w * (low_h / float(h)))))
+            low_w = max(32, round(w * (low_h / float(h))))
             small = cv2.resize(out, (low_w, low_h), interpolation=cv2.INTER_AREA)
             out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
@@ -141,3 +141,26 @@ class HandwritingStyleAugment:
             out = np.clip(out.astype(np.float32) + noise, 0.0, 255.0).astype(np.uint8)
 
         return out
+
+
+def short_ink_patch(gray: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Retain a contiguous stroke-bearing fragment at native scale on clean paper."""
+    h, w = gray.shape
+    bg = int(np.median(gray))
+    ink = gray.astype(np.int16) < bg - 45
+    cols = np.flatnonzero(ink.any(axis=0))
+    if not len(cols):
+        return gray
+    width = min(w, int(rng.choice([64, 96, 128, 160, 192])))
+    if cols[-1] - cols[0] + 1 <= width:
+        return gray
+    for _ in range(5):
+        left = int(rng.integers(cols[0], cols[-1] - width + 2))
+        if ink[:, left : left + width].sum() < h * width * 0.025:
+            continue
+        # The detector normally pads on the right. Vary placement on a minority.
+        dst = 0 if rng.random() < 0.75 else int(rng.integers(w - width + 1))
+        out = np.full_like(gray, bg)
+        out[:, dst : dst + width] = gray[:, left : left + width]
+        return out
+    return gray

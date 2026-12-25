@@ -19,8 +19,9 @@ import torch
 from sklearn.metrics import roc_auc_score, roc_curve
 from torch.utils.data import DataLoader, Dataset
 
-from adapters.handwriting.augmentations import HandwritingStyleAugment
+from adapters.handwriting.augmentations import HandwritingStyleAugment, short_ink_patch
 from adapters.handwriting.encoder import IMAGENET_MEAN, IMAGENET_STD
+from adapters.handwriting.manuscript_noise import DEFECTS, perturb
 from adapters.handwriting.style_model import DisentangledStyleNet, SubCenterArcFaceHead
 from utils.resource_guard import (
     configure_runtime,
@@ -49,10 +50,21 @@ class HWDBLinePatchDataset(Dataset):
         window_width: int = 256,
         train: bool = True,
         writer_to_idx: dict[str, int] | None = None,
+        short_prob: float = 0.0,
+        defect_prob: float = 0.0,
+        seed: int = 42,
     ) -> None:
         self.split_dir = split_dir
         self.window_width = int(window_width)
         self.train = bool(train)
+        self.seed = seed
+        self.epoch = torch.zeros(1, dtype=torch.long).share_memory_()
+        if not 0 <= short_prob <= 1:
+            raise ValueError("short_prob must be in [0, 1]")
+        self.short_prob = short_prob
+        if not 0 <= defect_prob <= 1:
+            raise ValueError("defect_prob must be in [0, 1]")
+        self.defect_prob = defect_prob
         self.augment = HandwritingStyleAugment() if train else None
 
         manifest = split_dir / "manifest.jsonl"
@@ -72,6 +84,12 @@ class HWDBLinePatchDataset(Dataset):
             for r in records
             if r["writer_id"] in self.writer_to_idx
         ]
+        self.donors = defaultdict(list)
+        if self.train and self.defect_prob:
+            for path, writer in self.samples:
+                self.donors[writer].append(path)
+            if len(self.donors) < 2:
+                raise ValueError("Donors require two or more training writers")
         self._mean = np.asarray(IMAGENET_MEAN, dtype=np.float32).reshape(3, 1, 1)
         self._std = np.asarray(IMAGENET_STD, dtype=np.float32).reshape(3, 1, 1)
 
@@ -86,13 +104,33 @@ class HWDBLinePatchDataset(Dataset):
         img_path, label = self.samples[idx]
         gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
         if gray is None:
-            gray = np.full((64, self.window_width), 255, dtype=np.uint8)
+            raise ValueError(f"Unreadable training input: {img_path}")
 
-        rng = np.random.default_rng() if self.train else None
+        # Separate streams keep both the original crop and paper effects paired.
+        key = (self.seed, int(self.epoch[0]), idx)
+        rng = np.random.default_rng(key) if self.train else None
         patch = _crop_or_pad(gray, self.window_width, rng)
 
         if self.augment is not None:
+            if self.short_prob:
+                short_rng = np.random.default_rng((*key, 1))
+                if short_rng.random() < self.short_prob:
+                    patch = short_ink_patch(patch, short_rng)
             rgb = self.augment(patch, rng=rng)
+            if self.defect_prob:
+                noise_rng = np.random.default_rng((*key, 2))
+                if noise_rng.random() < self.defect_prob:
+                    kind = str(noise_rng.choice(DEFECTS))
+                    donor = None
+                    if kind in ("bleed", "neighbor"):
+                        other = noise_rng.choice([w for w in self.donors if w != label])
+                        paths = self.donors[other]
+                        path = paths[noise_rng.integers(len(paths))]
+                        image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+                        if image is None:
+                            raise ValueError(f"Unreadable donor: {path}")
+                        donor = _crop_or_pad(image, self.window_width, noise_rng)
+                    rgb = perturb(rgb, kind, noise_rng, donor)
         else:
             rgb = cv2.cvtColor(patch, cv2.COLOR_GRAY2RGB)
 
@@ -178,20 +216,42 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--embedding-dim", type=int, default=512)
     parser.add_argument("--window-width", type=int, default=256)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--short-prob", type=float, default=0)
+    parser.add_argument("--defect-prob", type=float, default=0)
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    if (args.short_prob or args.defect_prob) and (
+        args.ckpt_out.resolve()
+        == Path("checkpoints/convnext_tiny_arcface_best.pt").resolve()
+        or args.log_out.resolve() == Path("outputs/step4a/train_history.json").resolve()
+    ):
+        raise ValueError(
+            "Set separate --ckpt-out and --log-out for experimental training"
+        )
     cfg = configure_runtime()
+    torch.manual_seed(args.seed)
+    cv2.setNumThreads(1)
     device = torch.device(cfg.device)
     print(
         f"[Runtime] device={cfg.device} ({cfg.gpu_name}), "
         f"vram_fraction={cfg.vram_fraction}, amp={cfg.amp_dtype}, omp={cfg.omp_threads}"
     )
 
-    train_ds = HWDBLinePatchDataset(args.data_dir / "train", window_width=args.window_width, train=True)
+    train_ds = HWDBLinePatchDataset(
+        args.data_dir / "train",
+        window_width=args.window_width,
+        train=True,
+        short_prob=args.short_prob,
+        defect_prob=args.defect_prob,
+        seed=args.seed,
+    )
     val_ds = HWDBLinePatchDataset(args.data_dir / "test", window_width=args.window_width, train=False)
+    if train_ds.writer_to_idx.keys() & val_ds.writer_to_idx.keys():
+        raise ValueError("Training and validation writers overlap")
     print(
         f"[Data] train: {len(train_ds)} lines ({train_ds.num_writers} writers) | "
         f"unseen val: {len(val_ds)} lines ({val_ds.num_writers} writers)"
@@ -234,6 +294,7 @@ def main() -> None:
     args.log_out.parent.mkdir(parents=True, exist_ok=True)
 
     for epoch in range(1, args.epochs + 1):
+        train_ds.epoch[0] = epoch
         t0 = time.time()
         model.train()
         arcface.train()
@@ -288,6 +349,10 @@ def main() -> None:
                     "embedding_dim": args.embedding_dim,
                     "backbone": "convnext_tiny",
                     "metrics": val_metrics,
+                    "training": {
+                        k: str(v) if isinstance(v, Path) else v
+                        for k, v in vars(args).items()
+                    },
                     "model_state_dict": model.state_dict(),
                 },
                 args.ckpt_out,
