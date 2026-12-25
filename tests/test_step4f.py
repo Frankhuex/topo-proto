@@ -63,3 +63,10 @@ def test_lab(studio):
     wm.confirm(s,"demo_p1")
     second=c.post("/api/experiment",json=data).json()["pages"][0]
     assert len(second["truth"])==2 and first["predictions"]==second["predictions"]
+
+
+def test_scores(studio):
+    s,c=studio
+    assert c.post("/api/experiment",json=dict(params=PARAMS)).json()["metrics"]=={"num_samples":0}
+    data=c.post("/api/experiment",json=dict(params=PARAMS,reviewed=True)).json()
+    assert data["metrics"]["hungarian_acc"]==1 and data["metrics"]["boundary_f1"] is None

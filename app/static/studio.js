@@ -1127,6 +1127,7 @@ async function release() {
 }
 async function beginEditor(id, path, body) {
   const data = await request("api/workspaces", { project_id: id });
+  runs=[];
   workspace = data.workspace;
   projectId = data.id;
   revision = data.revision;
@@ -1616,19 +1617,27 @@ $("labOpen").onclick=()=>{
  $("reviewed").checked=false;
  $("labStatus").textContent="";
  $("labResult").replaceChildren();
+ $("compare").checked=false;historyRows();
  $("lab").showModal();
 };
 $("labRun").onclick=()=>run(async()=>{
  $("labStatus").textContent="正在独立预测…";
  $("labRun").disabled=true;
  try{
- const result=await request("api/experiment",{page_id:$("labScope").value==="all"?null:page.page_id,reference:$("labSeed").value==="reference",reviewed:$("reviewed").checked,params:readStrategy()});
+ const params=readStrategy();
+ const modes=$("compare").checked?["segment","line","whole","topo","token"]:[params.routing_mode];
+ for(const routing_mode of modes){
+ const result=await request("api/experiment",{page_id:$("labScope").value==="all"?null:page.page_id,reference:$("labSeed").value==="reference",reviewed:$("reviewed").checked,params:{...params,routing_mode}});
  $("labStatus").textContent="完成 "+result.pages.length+" 页预测";
- showExperiment(result);
+ result.time=new Date().toISOString();result.project=state.project_name;result.revision=revision;
+ runs=[result,...runs].slice(0,12);
+ historyRows();showExperiment(result);
+ }
  }catch(e){$("labStatus").textContent=e.message}finally{$("labRun").disabled=false}
 });
 function showExperiment(result){
  const root=$("labResult");root.replaceChildren();
+ node("p",result.time+" / "+strategyLabel(result.params),root);
  const picker=node("select","",root);
  result.pages.forEach((p,i)=>picker.add(new Option(p.name,i)));
  const area=node("div","",root,"labBar");
@@ -1641,11 +1650,33 @@ function showExperiment(result){
  const svg=shape("svg",{viewBox:[0,0,p.width,p.height].join(" ")},col);
  shape("image",{href:imageURL(p),width:p.width,height:p.height},svg);
  for(const s of spans){
- const color=title==="人工真值"?s.color:"hsl("+(s.author_id*137.51%360)+" 76% 40%)";
+ const color=s.error?"#dc2626":title==="人工真值"?s.color:"hsl("+(s.author_id*137.51%360)+" 76% 40%)";
  const poly=shape("polygon",{points:s.polygon.join(" "),fill:color,stroke:color},svg);
+ if(s.error){poly.style.strokeWidth="4px";poly.style.fillOpacity=".36"}
  shape("title",{},poly).textContent=title==="人工真值"?s.author_name:"预测组 "+s.author_id;
  }
  }
  };
  picker.onchange();
 }
+let runs=[];
+function historyRows(){
+ const root=$("history");root.replaceChildren();
+ $("saveMetrics").disabled=$("saveRuns").disabled=!runs.length;
+ for(const r of runs){
+ const m=r.metrics;
+ const row=node("div","",root,"runRow");
+ const inspect=button(row,"查看",()=>showExperiment(r));
+ inspect.title=strategyLabel(r.params);
+ node("span",r.pages[0].name+" 等 "+r.pages.length+" 页 / "+(r.reference?"参考":"空库")+" / "+(r.reviewed?"全量":"已确认")+" / "+strategyLabel(r.params),row);
+ node("strong",m.num_samples?"准确率 "+(m.hungarian_acc*100).toFixed(1)+"%  ARI "+m.ari+"  NMI "+m.nmi+"  人数 "+m.k_pred+"/"+m.k_true+"  F1 "+(m.boundary_f1??"—")+"  采样 "+m.num_samples:"无可评分真值",row);
+ }
+}
+function exportRuns(csv){
+ const rows=runs.map(r=>({time:r.time,revision:r.revision,pages:r.pages.length,reference:r.reference,reviewed:r.reviewed,...r.params,...r.metrics}));
+ const keys=[...new Set(rows.flatMap(Object.keys))];
+ const text=csv?[keys.join(","),...rows.map(r=>keys.map(k=>r[k]??"").join(","))].join("\r\n"):JSON.stringify(runs,null,2);
+ const link=document.createElement("a");link.href=URL.createObjectURL(new Blob([text],{type:csv?"text/csv":"application/json"}));link.download="topoproto."+(csv?"csv":"json");link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+}
+$("saveRuns").onclick=()=>exportRuns(false);
+$("saveMetrics").onclick=()=>exportRuns(true);

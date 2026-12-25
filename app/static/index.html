@@ -278,9 +278,13 @@
 <select id="labScope"><option value="page">当前图片</option><option value="all">整本书</option></select>
 <select id="labSeed"><option value="cold">空作者库</option><option value="reference">参考库和其他页已确认笔迹</option></select>
 <label><input id="reviewed" type="checkbox">我已核对选定范围的全部标注，全部用于评分</label>
+<label><input id="compare" type="checkbox">同时比较五种分段</label>
 <button id="labRun" class="primary">运行实验</button>
 </div>
 <p id="labStatus" role="status"></p>
+<p>本次打开工程期间保留最近 12 次结果。红框表示预测段存在归属错误。准确率按整个范围一对一匹配作者，分界 F1 只看完整核对行，容差 64 像素。</p>
+<button id="saveMetrics">导出 CSV</button><button id="saveRuns">导出 JSON</button>
+<div id="history"></div>
 <div id="labResult"></div></dialog>
 </body>
 </html>
