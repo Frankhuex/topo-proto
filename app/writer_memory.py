@@ -98,6 +98,7 @@ def confirm(session, page_id, span_idx=None, value=True):
 def predict(session, ids, memory, params=None, preserve=True):
     """Run only unlocked lines, with private mutable memory, never mutating source pages."""
     trial = session._build_router(seed_memory=active(memory))
+    trial.observations = {}
     pending = {}
     for pid in ids:
         page = copy.copy(session.pages[pid])

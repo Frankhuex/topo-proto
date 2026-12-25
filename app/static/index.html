@@ -142,7 +142,10 @@
             ><output></output><input id="minimum" type="range" min="1" max="20"
           /></label>
           <details><summary>高级设置</summary>
-          <label id="trimRow">笔迹保留比例<button class="info" data-help="调低可减少异常笔迹影响，调高会保留更多细节。逐窗模式不使用。">i</button><output></output><input id="trim" type="range" min=".1" max="1" step=".05"></label>
+          <label>作者匹配<button class="info" data-help="多原型选最相似笔迹，单中心取平均，近邻按最近的几份样本投票，加权会优先相信最像的样本。逐窗搭配非默认匹配或作者库时逐窗直接判断，不做平滑。">i</button><select id="matcher"><option value="multi">多原型</option><option value="center">单中心</option><option value="knn">KNN 投票</option><option value="weighted">加权 KNN</option></select></label>
+<label id="kRow">近邻数<button class="info" data-help="设为 1 只看最近样本，增大后多数作者影响更大。">i</button><output></output><input id="neighbors" type="range" min="1" max="15"></label>
+<label>本次作者库<button class="info" data-help="开放允许新作者。固定只更新已有作者。冻结只读，之后手动确认或重建会重新学习。固定与冻结忽略新作者阈值。">i</button><select id="policy"><option value="open">开放</option><option value="fixed">固定作者名单</option><option value="frozen">冻结记忆</option></select></label>
+<label id="trimRow">笔迹保留比例<button class="info" data-help="调低可减少异常笔迹影响，调高会保留更多细节。逐窗模式不使用。">i</button><output></output><input id="trim" type="range" min=".1" max="1" step=".05"></label>
           </details>
           <label
             >应用范围

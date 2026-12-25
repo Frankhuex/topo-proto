@@ -80,6 +80,9 @@ class PageRerouteRequest(BaseModel):
     scope: Literal["page", "following", "all"] = "page"
     preserve: bool = True
     routing_mode: Literal["token", "segment", "whole", "line", "topo"]
+    matcher: Literal["multi","center","knn","weighted"] | None = None
+    policy: Literal["open","fixed","frozen"] | None = None
+    neighbors: int | None = Field(default=None, ge=1, le=15)
     trim_keep_ratio: float | None = Field(default=None, ge=.1, le=1)
     cross_penalty: float | None = Field(default=None, ge=0, le=10)
     novelty_threshold: float = Field(ge=0, le=1)
@@ -247,7 +250,10 @@ def create_app(
     def reroute_pages(page_id: str, req: PageRerouteRequest, sess: HITLSession = Depends(current_session)) -> dict[str, Any]:
         if page_id not in sess.pages:
             raise HTTPException(404, "图片不存在")
-        sess.reroute_pages(page_id, **req.model_dump(exclude_none=True))
+        try:
+            sess.reroute_pages(page_id, **req.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return {"state": sess.serialize_state(), "page": sess.serialize_page(page_id)}
 
     @app.post("/api/pages/{page_id}/rename")

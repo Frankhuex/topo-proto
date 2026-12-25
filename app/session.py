@@ -363,7 +363,7 @@ class HITLSession:
         params = dict(routing_mode=routing_mode, novelty_threshold=novelty_threshold,
                       switch_penalty=switch_penalty, min_segment_len=min_segment_len, **extra)
         base = self.router.memory
-        if not preserve:
+        if not preserve and params.get("policy","open") == "open":
             # Discard samples from lines about to be reset before predicting them.
             subset = copy.copy(self)
             subset.page_order = [pid for pid in self.page_order if pid not in targets]
@@ -371,7 +371,10 @@ class HITLSession:
         pending = wm.predict(self, targets, base, params, preserve)
         self._push_undo_snapshot()
         self.pages.update(pending)
-        wm.replay(self)
+        if params.get("policy") == "frozen":
+            self.writer_samples = None
+        else:
+            wm.replay(self)
 
     def reroute_all(
         self,
@@ -1090,7 +1093,7 @@ class HITLSession:
                     edited_lines=set(pm.get("edited_lines", [])),
                     routing_params={
                         key: pm["routing_params"][key]
-                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len", "cross_penalty", "trim_keep_ratio")
+                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len", "cross_penalty", "trim_keep_ratio", "matcher", "policy", "neighbors")
                         if key in pm.get("routing_params", {})
                     },
                     image_width=det_res.image_width,

@@ -625,7 +625,7 @@ function readStrategy(){
       novelty_threshold: Number($("threshold").value),
       switch_penalty: Number($("penalty").value),
       min_segment_len: Number($("minimum").value),
- trim_keep_ratio:Number($("trim").value),
+ matcher:$("matcher").value, policy:$("policy").value, neighbors:Number($("neighbors").value), trim_keep_ratio:Number($("trim").value),
  };
 }
 $("preset").onchange=()=>{
@@ -644,6 +644,9 @@ function settings(defaults = false) {
     ...(defaults ? {} : page?.routing_params),
   };
   $("preset").value=""; $("trim").value=params.trim_keep_ratio??.7;
+  $("matcher").value=params.matcher??"multi";$("policy").value=params.policy??"open";$("neighbors").value=params.neighbors??3;
+  $("matcher").onchange=()=>{$("kRow").hidden=!["knn","weighted"].includes($("matcher").value)};
+  $("matcher").onchange();
   $("mode").value = params.routing_mode;
   $("cross").value = params.cross_penalty ?? 1.1;
   $("penalty").value = params.switch_penalty;

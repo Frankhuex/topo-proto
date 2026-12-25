@@ -22,3 +22,11 @@ def test_modes(studio, mode):
     assert r.status_code == 200 and len(r.json()["page"]["spans"]) == 2
     s.load_project_zip(s.export_project_zip())
     assert s.pages["demo_p1"].routing_params["cross_penalty"] == .25
+
+
+@pytest.mark.parametrize("method", ["multi", "center", "knn", "weighted"])
+def test_freeze(studio,method):
+    s,c=studio
+    before=s.router.memory.to_dict()
+    r=c.post(URL,json=dict(PARAMS,matcher=method,policy="frozen",preserve=False))
+    assert r.status_code==200 and before==s.router.memory.to_dict()
