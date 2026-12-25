@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TopoProto 手写标注工作台</title>
-    <link rel="stylesheet" href="studio.css?v=11" />
-    <script defer src="studio.js?v=11"></script>
+    <link rel="stylesheet" href="studio.css?v=12" />
+    <script defer src="studio.js?v=12"></script>
   </head>
   <body>
     <header>
@@ -56,8 +56,8 @@
     <div id="modes" hidden>
       <button id="annotationTab" class="active">作者标注</button>
       <button id="proofTab">正文校对</button>
-      <button id="labOpen">算法实验</button><button id="previewTab">阅读预览</button>
-      <i></i><button id="bamboo">下载 BambooPress JSON</button>
+      <button id="labOpen">算法实验</button><button id="previewTab">阅读预览</button> <i></i
+      ><button id="bamboo">下载 BambooPress JSON</button>
     </div>
     <main hidden>
       <aside id="left">
@@ -72,7 +72,8 @@
       <section>
         <nav>
           <button id="toggleLeft" title="切换图片栏">图片</button><b id="current"></b><i></i>
-          <button id="boxTool" title="拖框选择中心落在框内的文字段，按整行重跑">框选</button><button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
+          <button id="boxTool" title="拖框选择中心落在框内的文字段，按整行重跑">框选</button
+          ><button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
           ><button id="zoom" title="恢复适应宽度">100%</button><button id="plus" aria-label="放大">＋</button
           ><button id="toggleRight">工具</button>
         </nav>
@@ -100,7 +101,15 @@
         </details>
         <details id="settings">
           <summary>识别设置</summary>
-          <label>场景预设<select id="preset"><option value="">自定义</option><option value="book">连续正文</option><option value="mixed">行内换人</option><option value="sign">独立署名</option><option value="similar">相似笔迹</option></select></label>
+          <label
+            >场景预设<select id="preset">
+              <option value="">自定义</option>
+              <option value="book">连续正文</option>
+              <option value="mixed">行内换人</option>
+              <option value="sign">独立署名</option>
+              <option value="similar">相似笔迹</option>
+            </select></label
+          >
           <small>预设仅供试验。提高新作者阈值更容易分出新人，也可能拆散同一人。</small>
           <label
             >识别方式<button
@@ -124,7 +133,10 @@
               i</button
             ><output></output><input id="penalty" type="range" min="0" max="10" step="0.1"
           /></label>
-          <label id="crossRow">跨行切换惩罚<button class="info" data-help="数值越低，越允许在换行处换人。">i</button><output></output><input type="range" min="0" max="10" step="0.05" id="cross" /></label>
+          <label id="crossRow"
+            >跨行切换惩罚<button class="info" data-help="数值越低，越允许在换行处换人。">i</button
+            ><output></output><input type="range" min="0" max="10" step="0.05" id="cross"
+          /></label>
           <label
             >新作者判定阈值<button
               class="info"
@@ -141,16 +153,51 @@
               i</button
             ><output></output><input id="minimum" type="range" min="1" max="20"
           /></label>
-          <details><summary>高级设置</summary>
-          <label>作者匹配<button class="info" data-help="多原型选最相似笔迹，单中心取平均，近邻按最近的几份样本投票，加权会优先相信最像的样本。逐窗搭配非默认匹配或作者库时逐窗直接判断，不做平滑。">i</button><select id="matcher"><option value="multi">多原型</option><option value="center">单中心</option><option value="knn">KNN 投票</option><option value="weighted">加权 KNN</option></select></label>
-<label id="kRow">近邻数<button class="info" data-help="设为 1 只看最近样本，增大后多数作者影响更大。">i</button><output></output><input id="neighbors" type="range" min="1" max="15"></label>
-<label>本次作者库<button class="info" data-help="开放允许新作者。固定只更新已有作者。冻结只读，之后手动确认或重建会重新学习。固定与冻结忽略新作者阈值。">i</button><select id="policy"><option value="open">开放</option><option value="fixed">固定作者名单</option><option value="frozen">冻结记忆</option></select></label>
-<label id="trimRow">笔迹保留比例<button class="info" data-help="调低可减少异常笔迹影响，调高会保留更多细节。逐窗模式不使用。">i</button><output></output><input id="trim" type="range" min=".1" max="1" step=".05"></label>
+          <details>
+            <summary>高级设置</summary>
+            <label
+              >作者匹配<button
+                class="info"
+                data-help="多原型选最相似笔迹，单中心取平均，近邻按最近的几份样本投票，加权会优先相信最像的样本。逐窗搭配非默认匹配或作者库时逐窗直接判断，不做平滑。"
+              >
+                i</button
+              ><select id="matcher">
+                <option value="multi">多原型</option>
+                <option value="center">单中心</option>
+                <option value="knn">KNN 投票</option>
+                <option value="weighted">加权 KNN</option>
+              </select></label
+            >
+            <label id="kRow"
+              >近邻数<button class="info" data-help="设为 1 只看最近样本，增大后多数作者影响更大。">i</button
+              ><output></output><input id="neighbors" type="range" min="1" max="15"
+            /></label>
+            <label
+              >本次作者库<button
+                class="info"
+                data-help="开放允许新作者。固定只更新已有作者。冻结只读，之后手动确认或重建会重新学习。固定与冻结忽略新作者阈值。"
+              >
+                i</button
+              ><select id="policy">
+                <option value="open">开放</option>
+                <option value="fixed">固定作者名单</option>
+                <option value="frozen">冻结记忆</option>
+              </select></label
+            >
+            <label id="trimRow"
+              >笔迹保留比例<button
+                class="info"
+                data-help="调低可减少异常笔迹影响，调高会保留更多细节。逐窗模式不使用。"
+              >
+                i</button
+              ><output></output><input id="trim" type="range" min=".1" max="1" step=".05"
+            /></label>
           </details>
           <label
             >应用范围
             <select id="scope">
-              <option value="selection" disabled id="localOption">请先框选</option><option selected value="page">仅当前图片</option>
+              <option value="selection" disabled id="localOption">请先框选</option>
+              <option selected value="page">仅当前图片</option>
               <option value="following">当前图片及后续图片</option>
               <option value="all">全部图片</option>
             </select></label
@@ -195,7 +242,8 @@
       <h2 id="colorTitle"></h2>
       <div id="colorSample">手写文字标注预览</div>
       <div id="colorPresets"></div>
-      <label id="colorFields">自定义
+      <label id="colorFields"
+        >自定义
         <input type="color" id="colorPicker" aria-label="选择颜色" />
         <input id="colorCode" aria-label="十六进制颜色" maxlength="7" spellcheck="false" />
       </label>
@@ -209,7 +257,8 @@
     <dialog id="deleteDialog" aria-labelledby="deleteTitle">
       <h2 id="deleteTitle"></h2>
       <p id="deleteDetails"></p>
-      <label>删除后如何处理其他页
+      <label
+        >删除后如何处理其他页
         <select id="deleteMode">
           <option value="keep">保留现有标注，只重建作者库</option>
           <option value="reroute">重建作者库，重新识别未锁定行</option>
@@ -217,15 +266,21 @@
       </label>
       <p id="deleteReport" aria-live="polite"></p>
       <small>参考库保留。可在当前工作区撤销，保存到云端后其他人才能看到修改。</small>
-      <div class="memoryTools"><button data-close autofocus>取消</button><button id="deleteApply" disabled>确认删除</button></div>
+      <div class="memoryTools">
+        <button data-close autofocus>取消</button><button id="deleteApply" disabled>确认删除</button>
+      </div>
     </dialog>
     <dialog id="memoryDialog">
       <h2>重建作者库</h2>
-      <p>按现有标注重新计算笔迹，保留参考作者，移除没有区域的非参考作者。已有可用确认样本的作者不再吸收自动标注。</p>
+      <p>
+        按现有标注重新计算笔迹，保留参考作者，移除没有区域的非参考作者。已有可用确认样本的作者不再吸收自动标注。
+      </p>
       <label><input type="checkbox" id="predictAgain" /> 用确认样本和参考库重新识别未锁定的行</label>
       <p id="memoryReport" aria-live="polite"></p>
       <small>重跑改变分界时，原有校对文字可能无法匹配。可撤销，保存后才写入云端。</small>
-      <div class="memoryTools"><button data-close>取消</button><button class="primary" id="applyMemory">应用重建</button></div>
+      <div class="memoryTools">
+        <button data-close>取消</button><button class="primary" id="applyMemory">应用重建</button>
+      </div>
     </dialog>
     <dialog id="create">
       <form id="form">
@@ -270,21 +325,35 @@
     </dialog>
     <div id="help" role="tooltip" hidden></div>
     <div id="toast" role="status" hidden></div>
-  <dialog id="lab">
-<button data-close style="float:right">返回调参</button><h2>算法实验</h2>
-<p>使用右侧识别设置独立预测，不写回工程。默认只将已确认的文字段作为真值。排除行不参与。</p>
-<p id="labConfig"></p>
-<div class="labBar">
-<select id="labScope"><option value="page">当前图片</option><option value="all">整本书</option></select>
-<select id="labSeed"><option value="cold">空作者库</option><option value="reference">参考库和其他页已确认笔迹</option></select>
-<label><input id="reviewed" type="checkbox">我已核对选定范围的全部标注，全部用于评分</label>
-<label><input id="compare" type="checkbox">同时比较五种分段</label>
-<button id="labRun" class="primary">运行实验</button>
-</div>
-<p id="labStatus" role="status"></p>
-<p>本次打开工程期间保留最近 12 次结果。红框表示预测段存在归属错误。准确率按整个范围一对一匹配作者，分界 F1 只看完整核对行，容差 64 像素。</p>
-<button id="saveMetrics">导出 CSV</button><button id="saveRuns">导出 JSON</button>
-<div id="history"></div>
-<div id="labResult"></div></dialog>
-</body>
+    <dialog id="lab">
+      <button data-close style="float: right">返回调参</button>
+      <h2>算法实验</h2>
+      <p>使用右侧识别设置独立预测，不写回工程。默认只将已确认的文字段作为真值。排除行不参与。</p>
+      <p id="labConfig"></p>
+      <div class="labBar">
+        <select id="labScope">
+          <option value="page">当前图片</option>
+          <option value="all">整本书</option>
+        </select>
+        <select id="labSeed">
+          <option value="cold">空作者库</option>
+          <option value="reference">参考库和其他页已确认笔迹</option>
+        </select>
+        <label><input id="reviewed" type="checkbox" />我已核对选定范围的全部标注，全部用于评分</label>
+        <label title="从原图额外提取半宽笔迹，与原特征等权融合。首次运行较慢。"
+          ><input id="multiscale" type="checkbox" />双尺度特征（实验）</label
+        >
+        <label><input id="compare" type="checkbox" />同时比较五种分段</label>
+        <button id="labRun" class="primary">运行实验</button>
+      </div>
+      <p id="labStatus" role="status"></p>
+      <p>
+        本次打开工程期间保留最近 12 次结果。红框表示预测段存在归属错误。准确率按整个范围一对一匹配作者，分界
+        F1 只看完整核对行，容差 64 像素。
+      </p>
+      <button id="saveMetrics">导出 CSV</button><button id="saveRuns">导出 JSON</button>
+      <div id="history"></div>
+      <div id="labResult"></div>
+    </dialog>
+  </body>
 </html>

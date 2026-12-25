@@ -967,11 +967,58 @@ polygon.verified {
   display: block;
   margin: 10px 0 18px;
 }
-#lab{width:1120px;max-height:90vh;overflow:auto}
-.labBar{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
-.labBar select,#lab select{width:auto;max-width:100%}
-.labCol{flex:1;min-width:min(280px,100%)}
-.labCol svg{display:block;width:100%}
-#history{max-height:220px;overflow:auto;margin:12px 0}
-.runRow{display:flex;align-items:center;gap:10px;border-bottom:1px solid #dde5eb;padding:6px;font-size:13px;flex-wrap:wrap}
-.runRow span{flex:1;min-width:180px}
+#lab {
+  width: 1120px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.labBar {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.labBar select,
+#lab select {
+  width: auto;
+  max-width: 100%;
+}
+.labCol {
+  flex: 1;
+  min-width: min(280px, 100%);
+}
+.labCol svg {
+  display: block;
+  width: 100%;
+}
+#history {
+  max-height: 220px;
+  overflow: auto;
+  margin: 12px 0;
+}
+.runRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid #dde5eb;
+  padding: 6px;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.runRow span {
+  flex: 1;
+  min-width: 180px;
+}
+nav {
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+#canvas {
+  touch-action: inherit;
+}
+#canvas[style*="crosshair"] {
+  touch-action: none;
+}
+#canvas[style*="crosshair"] polygon {
+  cursor: crosshair;
+}

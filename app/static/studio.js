@@ -450,13 +450,27 @@ function renderSelection() {
   if (!selected) return;
   const s = selected;
   node("h2", "第 " + (s.line_idx + 1) + " 行，" + s.author_name, box);
-  if(!draft){
-    const label=node("label","整行类型",box);
-    const kind=node("select","",label);kind.id="regionKind";
-    for(const [key,text] of Object.entries({body:"正文",signature:"署名",title:"标题",note:"批注",print:"背景印刷（排除）",bleed:"透墨（排除）",other:"其他噪声（排除）"}))kind.add(new Option(text,key));
-    kind.value=s.region_type;
-    kind.onchange=()=>mutate(pageURL(page.page_id)+"/region",{line:s.line_idx,kind:kind.value},"已更新整行分类");
-    if(s.excluded){node("small","该行不参与学习、识别和排版。恢复正文可重新使用。",box);return}
+  if (!draft) {
+    const label = node("label", "整行类型", box);
+    const kind = node("select", "", label);
+    kind.id = "regionKind";
+    for (const [key, text] of Object.entries({
+      body: "正文",
+      signature: "署名",
+      title: "标题",
+      note: "批注",
+      print: "背景印刷（排除）",
+      bleed: "透墨（排除）",
+      other: "其他噪声（排除）",
+    }))
+      kind.add(new Option(text, key));
+    kind.value = s.region_type;
+    kind.onchange = () =>
+      mutate(pageURL(page.page_id) + "/region", { line: s.line_idx, kind: kind.value }, "已更新整行分类");
+    if (s.excluded) {
+      node("small", "该行不参与学习、识别和排版。恢复正文可重新使用。", box);
+      return;
+    }
   }
   const sampleInfo = {
     human: "已确认，使用 " + s.sample_windows + " 个窗口学习",
@@ -547,43 +561,90 @@ function commit(action) {
   };
   mutate(pageURL(page.page_id) + "/boundary", body, "已更新当前行，可按 Ctrl+Z 撤销");
 }
-let chosenLines=[], boxing=false;
-function clearBox(){
- boxing=false;chosenLines=[];$("boxTool").textContent="框选";canvas.style.cursor="";
- $("localOption").disabled=true;$("localOption").textContent="请先框选";
- if($("scope").value==="selection")$("scope").value="page";
+let chosenLines = [],
+  boxing = false;
+function clearBox() {
+  boxing = false;
+  chosenLines = [];
+  $("boxTool").textContent = "框选";
+  canvas.style.cursor = "";
+  $("localOption").disabled = true;
+  $("localOption").textContent = "请先框选";
+  if ($("scope").value === "selection") $("scope").value = "page";
 }
-$("boxTool").onclick=()=>{
- if(!page||busy||draft||mode!=="annotation")return;
- if(boxing||chosenLines.length){clearBox();draw();renderSelection();return}
- if(canvas.hidden)$("overlay").click();
- boxing=true;$("boxTool").textContent="取消框选";canvas.style.cursor="crosshair";
- $("hint").textContent="拖框覆盖文字段中心，重跑会处理整行";
+$("boxTool").onclick = () => {
+  if (!page || busy || draft || mode !== "annotation") return;
+  if (boxing || chosenLines.length) {
+    clearBox();
+    draw();
+    renderSelection();
+    return;
+  }
+  if (canvas.hidden) $("overlay").click();
+  boxing = true;
+  $("boxTool").textContent = "取消框选";
+  canvas.style.cursor = "crosshair";
+  $("hint").textContent = "拖框覆盖文字段中心，重跑会处理整行";
 };
-canvas.addEventListener("pointerdown",e=>{
- if(!boxing||space||e.button!==0)return;
- e.preventDefault();e.stopPropagation();canvas.setPointerCapture(e.pointerId);
- const inverse=canvas.getScreenCTM().inverse(), point=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(inverse);
- const start=point(e),rect=shape("rect",{fill:"#0284c733",stroke:"#0284c7","stroke-width":4});
- canvas.onpointermove=e=>{
- const end=point(e);
- for(const [k,v] of Object.entries({x:Math.min(start.x,end.x),y:Math.min(start.y,end.y),width:Math.abs(start.x-end.x),height:Math.abs(start.y-end.y)}))rect.setAttribute(k,v);
- };
- canvas.onpointerup=canvas.onpointercancel=e=>{
- canvas.onpointermove(e);const b=rect.getBBox();rect.remove();
- canvas.onpointermove=canvas.onpointerup=canvas.onpointercancel=null;
- clearBox();renderSelection();
- if(e.type==="pointercancel")return;
- chosenLines=[...new Set(page.spans.filter(s=>{
- const [x,y,r,t]=s.bbox;
- return !s.excluded&&(x+r)/2>=b.x&&(x+r)/2<=b.x+b.width&&(y+t)/2>=b.y&&(y+t)/2<=b.y+b.height;
- }).map(s=>s.line_idx))];
- if(!chosenLines.length)return toast("未选中文字，请覆盖文字段中心");
- $("localOption").disabled=false;$("localOption").textContent="框选的 "+chosenLines.length+" 行";
- $("scope").value="selection";$("settings").open=true;$("boxTool").textContent="清除框选";
- $("scope").scrollIntoView({block:"nearest"});draw();
- };
-},true);
+canvas.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!boxing || space || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    canvas.setPointerCapture(e.pointerId);
+    const inverse = canvas.getScreenCTM().inverse(),
+      point = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(inverse);
+    const start = point(e),
+      rect = shape("rect", { fill: "#0284c733", stroke: "#0284c7", "stroke-width": 4 });
+    canvas.onpointermove = (e) => {
+      const end = point(e);
+      for (const [k, v] of Object.entries({
+        x: Math.min(start.x, end.x),
+        y: Math.min(start.y, end.y),
+        width: Math.abs(start.x - end.x),
+        height: Math.abs(start.y - end.y),
+      }))
+        rect.setAttribute(k, v);
+    };
+    canvas.onpointerup = canvas.onpointercancel = (e) => {
+      canvas.onpointermove(e);
+      const b = rect.getBBox();
+      rect.remove();
+      canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+      clearBox();
+      renderSelection();
+      if (e.type === "pointercancel") return;
+      chosenLines = [
+        ...new Set(
+          page.spans
+            .filter((s) => {
+              const [x, y, r, t] = s.bbox;
+              return (
+                !s.excluded &&
+                (x + r) / 2 >= b.x &&
+                (x + r) / 2 <= b.x + b.width &&
+                (y + t) / 2 >= b.y &&
+                (y + t) / 2 <= b.y + b.height
+              );
+            })
+            .map((s) => s.line_idx),
+        ),
+      ];
+      if (!chosenLines.length) return toast("未选中文字，请覆盖文字段中心");
+      $("localOption").disabled = false;
+      $("localOption").textContent = "框选的 " + chosenLines.length + " 行";
+      $("scope").value = "selection";
+      $("settings").open = true;
+      $("boxTool").textContent = "清除框选";
+      $("right").classList.add("open");
+      $("right").classList.remove("closed");
+      $("scope").scrollIntoView({ block: "nearest" });
+      draw();
+    };
+  },
+  true,
+);
 function draw() {
   canvas.replaceChildren();
   if (!page) return;
@@ -592,12 +653,12 @@ function draw() {
   for (const s of page.spans) {
     const poly = shape("polygon", {
       points: s.polygon.join(" "),
-      fill: s.excluded?"#64748b":s.color,
-      stroke: s.excluded?"#64748b":s.color,
-      "stroke-dasharray":s.excluded?"6 4":"none",
+      fill: s.excluded ? "#64748b" : s.color,
+      stroke: s.excluded ? "#64748b" : s.color,
+      "stroke-dasharray": s.excluded ? "6 4" : "none",
       class: s === selected ? "selected" : s.confirmed ? "verified" : "",
     });
-    if(chosenLines.includes(s.line_idx))poly.style.strokeWidth="5px";
+    if (chosenLines.includes(s.line_idx)) poly.style.strokeWidth = "5px";
     polygons.set(s, poly);
     shape("title", {}, poly).textContent = s.author_name + "，第 " + (s.line_idx + 1) + " 行";
     poly.onclick = () => {
@@ -665,25 +726,37 @@ function draw() {
     preview();
   };
 }
-function readStrategy(){
- return {
-      routing_mode: $("mode").value,
-      cross_penalty: Number($("cross").value),
-      novelty_threshold: Number($("threshold").value),
-      switch_penalty: Number($("penalty").value),
-      min_segment_len: Number($("minimum").value),
- matcher:$("matcher").value, policy:$("policy").value, neighbors:Number($("neighbors").value), trim_keep_ratio:Number($("trim").value),
- };
+function readStrategy() {
+  return {
+    routing_mode: $("mode").value,
+    cross_penalty: Number($("cross").value),
+    novelty_threshold: Number($("threshold").value),
+    switch_penalty: Number($("penalty").value),
+    min_segment_len: Number($("minimum").value),
+    matcher: $("matcher").value,
+    policy: $("policy").value,
+    neighbors: Number($("neighbors").value),
+    trim_keep_ratio: Number($("trim").value),
+  };
 }
-$("preset").onchange=()=>{
- const values={book:["segment",2.2,.52,4],mixed:["line",.5,.55,2],sign:["whole",2.2,.6,1],similar:["topo",1,.65,3]}[$("preset").value];
- if(!values)return;
- ["mode","penalty","threshold","minimum","trim","cross"].forEach((id,i)=>{
- const el=$(id); el.value=[...values,.7,1.1][i];el.oninput?.()
- });
- $("mode").onchange();
+$("preset").onchange = () => {
+  const values = {
+    book: ["segment", 2.2, 0.52, 4],
+    mixed: ["line", 0.5, 0.55, 2],
+    sign: ["whole", 2.2, 0.6, 1],
+    similar: ["topo", 1, 0.65, 3],
+  }[$("preset").value];
+  if (!values) return;
+  ["mode", "penalty", "threshold", "minimum", "trim", "cross"].forEach((id, i) => {
+    const el = $(id);
+    el.value = [...values, 0.7, 1.1][i];
+    el.oninput?.();
+  });
+  $("mode").onchange();
 };
-$("settings").addEventListener("input",e=>{if(e.target.matches("#mode,input[type=range]"))$("preset").value=""});
+$("settings").addEventListener("input", (e) => {
+  if (e.target.matches("#mode,input[type=range]")) $("preset").value = "";
+});
 function settings(defaults = false) {
   clearBox();
   const params = {
@@ -691,9 +764,14 @@ function settings(defaults = false) {
     ...state.params,
     ...(defaults ? {} : page?.routing_params),
   };
-  $("preset").value=""; $("trim").value=params.trim_keep_ratio??.7;
-  $("matcher").value=params.matcher??"multi";$("policy").value=params.policy??"open";$("neighbors").value=params.neighbors??3;
-  $("matcher").onchange=()=>{$("kRow").hidden=!["knn","weighted"].includes($("matcher").value)};
+  $("preset").value = "";
+  $("trim").value = params.trim_keep_ratio ?? 0.7;
+  $("matcher").value = params.matcher ?? "multi";
+  $("policy").value = params.policy ?? "open";
+  $("neighbors").value = params.neighbors ?? 3;
+  $("matcher").onchange = () => {
+    $("kRow").hidden = !["knn", "weighted"].includes($("matcher").value);
+  };
   $("matcher").onchange();
   $("mode").value = params.routing_mode;
   $("cross").value = params.cross_penalty ?? 1.1;
@@ -710,8 +788,10 @@ function settings(defaults = false) {
     el.oninput();
   }
   $("mode").onchange = () => {
-    document.querySelectorAll(".segment").forEach(el => el.hidden = ["token","whole"].includes($("mode").value));
-    $("trimRow").hidden=$("mode").value==="token";
+    document
+      .querySelectorAll(".segment")
+      .forEach((el) => (el.hidden = ["token", "whole"].includes($("mode").value)));
+    $("trimRow").hidden = $("mode").value === "token";
     $("crossRow").hidden = $("mode").value !== "topo";
   };
   $("mode").onchange();
@@ -814,27 +894,38 @@ $("reroute").onclick = () => {
   if (draft) return toast("请先确认或取消正在调整的分界线");
   const scope = $("scope").value;
   const preserve = $("preserve").checked;
+  if (
+    scope === "selection" &&
+    preserve &&
+    chosenLines.every((line) => page.spans.some((s) => s.line_idx === line && s.confirmed))
+  )
+    return toast("框选行都已确认。如需覆盖，请取消保留人工标注");
   const index = state.pages.findIndex((p) => p.page_id === page.page_id);
-  const count = { selection:1,page: 1, following: state.pages.length - index, all: state.pages.length }[scope];
+  const count = { selection: 1, page: 1, following: state.pages.length - index, all: state.pages.length }[
+    scope
+  ];
   if (
     (!preserve || count > 1) &&
     !confirm(
-      scope==="selection"?"将清除框选的 "+chosenLines.length+" 行的人工改标和分界，可撤销。继续吗？":"将重新识别 " +
-        count +
-        " 张图片。" +
-        (preserve ? "已人工编辑的行保持不变。" : "这些图片的人工改标和分界将被清除。") +
-        "可按 Ctrl+Z 撤销，继续吗？",
+      scope === "selection"
+        ? "将清除框选的 " + chosenLines.length + " 行的人工改标和分界，可撤销。继续吗？"
+        : "将重新识别 " +
+            count +
+            " 张图片。" +
+            (preserve ? "已人工编辑的行保持不变。" : "这些图片的人工改标和分界将被清除。") +
+            "可按 Ctrl+Z 撤销，继续吗？",
     )
   )
     return;
   mutate(
     pageURL(page.page_id) + "/reroute",
     {
-      scope,lines:scope==="selection"?chosenLines:undefined,
+      scope,
+      lines: scope === "selection" ? chosenLines : undefined,
       preserve,
       ...readStrategy(),
     },
-    scope==="selection"?"已重跑框选行，可撤销":"已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
+    scope === "selection" ? "已重跑框选行，可撤销" : "已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
   );
 };
 $("undo").onclick = () =>
@@ -1127,7 +1218,7 @@ async function release() {
 }
 async function beginEditor(id, path, body) {
   const data = await request("api/workspaces", { project_id: id });
-  runs=[];
+  runs = [];
   workspace = data.workspace;
   projectId = data.id;
   revision = data.revision;
@@ -1314,6 +1405,7 @@ const breaks = {
 };
 function displayMode(next) {
   clearBox();
+  $("boxTool").hidden = next !== "annotation";
   mode = next;
   main.classList.toggle("proof", mode === "proof");
   main.classList.toggle("preview", mode === "preview");
@@ -1606,77 +1698,168 @@ $("bamboo").onclick = () =>
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   });
 
-function strategyLabel(p){
- const title=(id,v)=>Array.from($(id).options).find(o=>o.value===v)?.text;
- return [title("mode",p.routing_mode),title("matcher",p.matcher),title("policy",p.policy),
- "新作者 "+p.novelty_threshold,"行内 "+p.switch_penalty,"跨行 "+p.cross_penalty,"最短 "+p.min_segment_len,"保留 "+p.trim_keep_ratio,"近邻 "+p.neighbors].join(" / ");
+function strategyLabel(p) {
+  const title = (id, v) => Array.from($(id).options).find((o) => o.value === v)?.text;
+  return [
+    title("mode", p.routing_mode),
+    title("matcher", p.matcher),
+    title("policy", p.policy),
+    "新作者 " + p.novelty_threshold,
+    "行内 " + p.switch_penalty,
+    "跨行 " + p.cross_penalty,
+    "最短 " + p.min_segment_len,
+    "保留 " + p.trim_keep_ratio,
+    "近邻 " + p.neighbors,
+  ].join(" / ");
 }
-$("labOpen").onclick=()=>{
- if(!page||busy||draft)return toast("请先选择图片并完成当前操作");
- $("labConfig").textContent=strategyLabel(readStrategy());
- $("reviewed").checked=false;
- $("labStatus").textContent="";
- $("labResult").replaceChildren();
- $("compare").checked=false;historyRows();
- $("lab").showModal();
+$("labOpen").onclick = () => {
+  if (!page || busy || draft) return toast("请先选择图片并完成当前操作");
+  $("labConfig").textContent = strategyLabel(readStrategy());
+  $("reviewed").checked = false;
+  $("labStatus").textContent = "";
+  $("labResult").replaceChildren();
+  $("compare").checked = false;
+  historyRows();
+  $("lab").showModal();
 };
-$("labRun").onclick=()=>run(async()=>{
- $("labStatus").textContent="正在独立预测…";
- $("labRun").disabled=true;
- try{
- const params=readStrategy();
- const modes=$("compare").checked?["segment","line","whole","topo","token"]:[params.routing_mode];
- for(const routing_mode of modes){
- const result=await request("api/experiment",{page_id:$("labScope").value==="all"?null:page.page_id,reference:$("labSeed").value==="reference",reviewed:$("reviewed").checked,params:{...params,routing_mode}});
- $("labStatus").textContent="完成 "+result.pages.length+" 页预测";
- result.time=new Date().toISOString();result.project=state.project_name;result.revision=revision;
- runs=[result,...runs].slice(0,12);
- historyRows();showExperiment(result);
- }
- }catch(e){$("labStatus").textContent=e.message}finally{$("labRun").disabled=false}
-});
-function showExperiment(result){
- const root=$("labResult");root.replaceChildren();
- node("p",result.time+" / "+strategyLabel(result.params),root);
- const picker=node("select","",root);
- result.pages.forEach((p,i)=>picker.add(new Option(p.name,i)));
- const area=node("div","",root,"labBar");
- picker.onchange=()=>{
- area.replaceChildren();
- const p=result.pages[picker.value];
- for(const [title,spans] of [["人工真值",p.truth],["模型预测",p.predictions]]){
- const col=node("div","",area,"labCol");
- node("h3",title+" ("+spans.length+")",col);
- const svg=shape("svg",{viewBox:[0,0,p.width,p.height].join(" ")},col);
- shape("image",{href:imageURL(p),width:p.width,height:p.height},svg);
- for(const s of spans){
- const color=s.error?"#dc2626":title==="人工真值"?s.color:"hsl("+(s.author_id*137.51%360)+" 76% 40%)";
- const poly=shape("polygon",{points:s.polygon.join(" "),fill:color,stroke:color},svg);
- if(s.error){poly.style.strokeWidth="4px";poly.style.fillOpacity=".36"}
- shape("title",{},poly).textContent=title==="人工真值"?s.author_name:"预测组 "+s.author_id;
- }
- }
- };
- picker.onchange();
+$("labRun").onclick = () =>
+  run(async () => {
+    $("labStatus").textContent = "正在独立预测…";
+    $("labRun").disabled = true;
+    $("labRun").parentElement.inert = true;
+    $("lab").oncancel = (e) => e.preventDefault();
+    $("lab").querySelector("[data-close]").disabled = true;
+    try {
+      const params = readStrategy();
+      const modes = $("compare").checked
+        ? ["segment", "line", "whole", "topo", "token"]
+        : [params.routing_mode];
+      for (const routing_mode of modes) {
+        const result = await request("api/experiment", {
+          page_id: $("labScope").value === "all" ? null : page.page_id,
+          reference: $("labSeed").value === "reference",
+          reviewed: $("reviewed").checked,
+          multiscale: $("multiscale").checked,
+          params: { ...params, routing_mode },
+        });
+        $("labStatus").textContent = "完成 " + result.pages.length + " 页预测";
+        result.time = new Date().toISOString();
+        result.project = state.project_name;
+        result.revision = revision;
+        runs = [result, ...runs].slice(0, 12);
+        historyRows();
+        showExperiment(result);
+      }
+    } catch (e) {
+      $("labStatus").textContent = e.message;
+    } finally {
+      $("labRun").disabled = false;
+      $("labRun").parentElement.inert = false;
+      $("lab").oncancel = null;
+      $("lab").querySelector("[data-close]").disabled = false;
+    }
+  });
+function showExperiment(result) {
+  const root = $("labResult");
+  root.replaceChildren();
+  node("p", result.time + " / " + strategyLabel(result.params), root);
+  const picker = node("select", "", root);
+  result.pages.forEach((p, i) => picker.add(new Option(p.name, i)));
+  const area = node("div", "", root, "labBar");
+  picker.onchange = () => {
+    area.replaceChildren();
+    const p = result.pages[picker.value];
+    for (const [title, spans] of [
+      ["人工真值", p.truth],
+      ["模型预测", p.predictions],
+    ]) {
+      const col = node("div", "", area, "labCol");
+      node("h3", title + " (" + spans.length + ")", col);
+      const svg = shape("svg", { viewBox: [0, 0, p.width, p.height].join(" ") }, col);
+      shape("image", { href: imageURL(p), width: p.width, height: p.height }, svg);
+      for (const s of spans) {
+        const color = s.error
+          ? "#dc2626"
+          : title === "人工真值"
+            ? s.color
+            : (s.matched_color ?? "hsl(" + ((s.author_id * 137.51) % 360) + " 76% 40%)");
+        const poly = shape("polygon", { points: s.polygon.join(" "), fill: color, stroke: color }, svg);
+        if (s.error) {
+          poly.style.strokeWidth = "4px";
+          poly.style.fillOpacity = ".36";
+        }
+        shape("title", {}, poly).textContent = title === "人工真值" ? s.author_name : "预测组 " + s.author_id;
+      }
+    }
+  };
+  picker.onchange();
 }
-let runs=[];
-function historyRows(){
- const root=$("history");root.replaceChildren();
- $("saveMetrics").disabled=$("saveRuns").disabled=!runs.length;
- for(const r of runs){
- const m=r.metrics;
- const row=node("div","",root,"runRow");
- const inspect=button(row,"查看",()=>showExperiment(r));
- inspect.title=strategyLabel(r.params);
- node("span",r.pages[0].name+" 等 "+r.pages.length+" 页 / "+(r.reference?"参考":"空库")+" / "+(r.reviewed?"全量":"已确认")+" / "+strategyLabel(r.params),row);
- node("strong",m.num_samples?"准确率 "+(m.hungarian_acc*100).toFixed(1)+"%  ARI "+m.ari+"  NMI "+m.nmi+"  人数 "+m.k_pred+"/"+m.k_true+"  F1 "+(m.boundary_f1??"—")+"  采样 "+m.num_samples:"无可评分真值",row);
- }
+let runs = [];
+function historyRows() {
+  const root = $("history");
+  root.replaceChildren();
+  $("saveMetrics").disabled = $("saveRuns").disabled = !runs.length;
+  for (const r of runs) {
+    const m = r.metrics;
+    const row = node("div", "", root, "runRow");
+    const inspect = button(row, "查看", () => showExperiment(r));
+    inspect.title = strategyLabel(r.params);
+    node(
+      "span",
+      (r.multiscale ? "双尺度 / " : "单尺度 / ") +
+        r.pages[0].name +
+        " 等 " +
+        r.pages.length +
+        " 页 / " +
+        (r.reference ? "参考" : "空库") +
+        " / " +
+        (r.reviewed ? "全量" : "已确认") +
+        " / " +
+        strategyLabel(r.params),
+      row,
+    );
+    node(
+      "strong",
+      m.num_samples
+        ? "准确率 " +
+            (m.hungarian_acc * 100).toFixed(1) +
+            "%  ARI " +
+            m.ari +
+            "  NMI " +
+            m.nmi +
+            "  人数 " +
+            m.k_pred +
+            "/" +
+            m.k_true +
+            "  F1 " +
+            (m.boundary_f1 ?? "—") +
+            "  采样 " +
+            m.num_samples
+        : "无可评分真值",
+      row,
+    );
+  }
 }
-function exportRuns(csv){
- const rows=runs.map(r=>({time:r.time,revision:r.revision,pages:r.pages.length,reference:r.reference,reviewed:r.reviewed,...r.params,...r.metrics}));
- const keys=[...new Set(rows.flatMap(Object.keys))];
- const text=csv?[keys.join(","),...rows.map(r=>keys.map(k=>r[k]??"").join(","))].join("\r\n"):JSON.stringify(runs,null,2);
- const link=document.createElement("a");link.href=URL.createObjectURL(new Blob([text],{type:csv?"text/csv":"application/json"}));link.download="topoproto."+(csv?"csv":"json");link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+function exportRuns(csv) {
+  const rows = runs.map((r) => ({
+    time: r.time,
+    multiscale: r.multiscale,
+    revision: r.revision,
+    pages: r.pages.length,
+    reference: r.reference,
+    reviewed: r.reviewed,
+    ...r.params,
+    ...r.metrics,
+  }));
+  const keys = [...new Set(rows.flatMap(Object.keys))];
+  const text = csv
+    ? [keys.join(","), ...rows.map((r) => keys.map((k) => r[k] ?? "").join(","))].join("\r\n")
+    : JSON.stringify(runs, null, 2);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([text], { type: csv ? "text/csv" : "application/json" }));
+  link.download = "topoproto." + (csv ? "csv" : "json");
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
-$("saveRuns").onclick=()=>exportRuns(false);
-$("saveMetrics").onclick=()=>exportRuns(true);
+$("saveRuns").onclick = () => exportRuns(false);
+$("saveMetrics").onclick = () => exportRuns(true);

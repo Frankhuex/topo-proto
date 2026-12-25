@@ -1,5 +1,7 @@
 # TopoProto
 
+See the [Step 4f studio guide](doc/HANDOVER_GUIDE.md#step-4f-作者识别与实验工作台) for segmentation, local reruns and independent experiments.
+
 **Spatio-Temporal Open-World Prototype Router** — a domain-agnostic online feature clustering and dynamic prototype memory middleware with spatio-temporal topological continuity constraints.
 
 ---

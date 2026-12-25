@@ -63,3 +63,9 @@ POST /pages/{page_id}/confirm 的 span_idx 指定区域，省略会确认整页�
 POST /memory/rebuild 传 {"preview":true,"reroute":false} 仅预览重建及清理统计。reroute=true 还会依据参考与确认笔迹重新识别未锁定行。先检查 report，任务授权时用同样选项并改为 preview=false 应用。两者均沿用 /api 前缀和工作区参数。改变边界后重新核查对应的正文链接。
 
 删除指定页使用 POST /pages/{page_id}/delete，沿用 /api 前缀和工作区参数。先传 {"preview":true,"reroute":false} 看 report。仅在用户明确授权删除目标页后将 preview 改为 false。默认保留其他页面标注并重建记忆。reroute=true 还会重新预测未锁定行，需与用户要求一致。核对剩余页序及作者库，必要时在同一工作区撤销。
+
+## Step 4f 实验与局部识别
+
+POST api/experiment 使用工作区参数。示例请求体为 `{"params":{"routing_mode":"line","novelty_threshold":0.52,"switch_penalty":2.2,"min_segment_len":4}}`。省略 page_id 表示全书。默认空库独立预测，仅已确认段评分。只有用户确认范围内全部真值后才可设 reviewed 为 true。reference 加入外部参考库和非目标页已确认样本，multiscale 重新提取半宽特征。检查 metrics.num_samples，零表示无可用真值。实验不会写回工程。
+
+POST api/pages/{page_id}/reroute 使用扁平参数，加 scope 为 selection 和 lines 检测行号数组。默认 preserve 保护人工行。POST api/pages/{page_id}/region 接收 line 和 kind，print、bleed、other 排除整行，body 恢复。两项均修改工作区，沿用保存与覆盖规则。

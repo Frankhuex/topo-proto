@@ -97,6 +97,7 @@ class PageRerouteRequest(BaseModel):
 
 
 class Experiment(BaseModel):
+    multiscale: bool = False
     page_id: str | None = None
     reference: bool = False
     reviewed: bool = False
@@ -264,7 +265,7 @@ def create_app(
         from app.experiments import experiment
         params = req.params.model_dump(exclude_none=True, exclude={"lines", "scope", "preserve"})
         try:
-            return experiment(sess, req.page_id, params, reference=req.reference, reviewed=req.reviewed)
+            return experiment(sess, req.page_id, params, reference=req.reference, reviewed=req.reviewed, multiscale=req.multiscale)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
