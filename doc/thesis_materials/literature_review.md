@@ -1,5 +1,7 @@
 # TopoProto — Literature Review, Experimental Protocols & Research Gaps
 
+> Working notes. Verify each bibliographic entry and claim against primary sources before submission. The [thesis plan](THESIS_PLAN.md) distinguishes measured results from proposals.
+
 > Maintained for Chapter 2 (*Related Work*) and Chapter 4 (*Experimental Design*) of the FYP thesis. Covers 4 intersecting domains (2020–2026).
 
 ---
@@ -33,7 +35,7 @@
 | **TALON** | CVPR 2026 | Test-time adaptive learning + semantic-aware prototype update | Streaming OCD benchmarks | Explicitly mitigate **category explosion** in streaming discovery | Designed for independent image streams; no topological graph $G$ prior or HITL merge/split hooks. |
 
 ### Research Gap Addressed by `TopoProto`
-Every 2024–2026 OCD method assumes **i.i.d. independent image streams**. In real handwritten pages and robotic video streams, consecutive tokens exhibit strong **spatio-temporal continuity**. Applying i.i.d. OCD directly causes severe **category explosion** (as we empirically observed in Step 4a-v1 on `vx1_p1`!). `TopoProto` solves this via **Two-Stage Segment-then-Route** (exact $O(D)$ spherical DP changepoint segmentation + 70% trimmed robust pooling) before dynamic multi-prototype routing.
+Our question is whether using contiguous segments as memory updates can reduce fragmentation without losing short events. The handwriting pilot shows both effects. The shared DP has an O(D) interval cost and an O(N²D) unrestricted worst-case time cost. Matched comparisons and trajectory validation are pending.
 
 ---
 
@@ -48,18 +50,13 @@ Every 2024–2026 OCD method assumes **i.i.d. independent image streams**. In re
 | **RoboSegNet** | CVF 2025 / 2026 | Cross-modal transformer fusing DINO visual streams + proprioception | **LIBERO**, Agibot | Precise frame-level trajectory transition boundary prediction | Supervised boundary predictor; does not build an online expandable prototype memory of discovered skills. |
 
 ### Research Gap Addressed by `TopoProto`
-Existing VLA skill tokenizers use **fixed-size VQ codebooks** (incapable of online $K \to K+1$ expansion without retraining) or supervised boundary detectors. `TopoProto`'s `core/` transfers **with zero code modifications** onto frozen DINOv2 / kinematic 1D trajectory streams (e.g., LIBERO / BridgeData V2), providing **unsupervised DP skill boundary segmentation + dynamically expandable skill prototypes** in `< 10 ms` on CPU.
+We will test whether a shared segmentation and expandable memory algorithm can recover repeated phases from robot demonstrations. Compare visual, state and actual VLA representations separately. Performance, latency and transfer are open questions. See [Step 6](THESIS_PLAN.md).
 
 ---
 
 ## 4. Domain D: Human-in-the-Loop (HITL) Attribution & Complementarity with Frontier MLLMs
 
-- **Frontier MLLMs (e.g., GPT-6.3 Astra, 2026)** feature native audio/video perception and 1M-token context windows, enabling impressive qualitative reasoning on 1–2 clean pages.
-- **Structural Gaps of Black-Box Cloud MLLMs**:
-  1. **Pixel-level localization drift & cross-page ID inconsistency** across 50–100+ page manuscripts;
-  2. **Non-editable black-box memory**: corrections via prompt engineering do not deterministically update an auditable prototype bank;
-  3. **Latency, cost, and privacy**: seconds-per-page cloud API calls are unsuitable for private manuscripts or 10–50 Hz real-time robotic control.
-- **TopoProto's Complementary Role**: Acts as an **explicit, editable, sub-second local "external hippocampus"** (`< 0.1s/page`, `$0` cost, 100% offline privacy) that outputs deterministic `[Author_ID, BBox, Text]` structures for downstream MLLM semantic analysis.
+Evaluate how auditable memory replay affects later pages at fixed feedback budgets. Optional comparisons with external models require verified model availability, data permissions and matched evaluation criteria. No comparative latency or privacy claim has been established.
 
 ---
 
@@ -67,17 +64,15 @@ Existing VLA skill tokenizers use **fixed-size VQ codebooks** (incapable of onli
 
 1. **Protocol 1 — Zero-Shot Unseen-Writer Metric Learning Benchmark (`CASIA-HWDB 2.0`)**:
    - Train on 336 writers, evaluate on 83 completely unseen writers (4,000 balanced pairs).
-   - Metrics: **ROC-AUC**, **EER**, **Cosine Separation Margin** (already achieved: `AUC 0.6262 -> 0.9744`, `EER 40.15% -> 7.87%`).
+   - Metrics: **ROC-AUC**, **EER**, **Cosine Separation Margin** (already achieved: `AUC 0.6262 -> 0.9744`, `EER 40.15% -> 8.00%`).
 2. **Protocol 2 — Real-World Multi-Writer Page Diarization (`golden_novel/`)**:
    - Evaluate on real scanned relay-novel pages with lightweight human ground truth.
    - Ablations: `Baseline 1 (Frozen)` vs. `Step 4a-v1 (Trained + Token core/)` vs. `Step 4a-v2 (Trained + Segment-then-Route DP core/)`.
    - Metrics: **ARI**, **NMI**, **DiR (Diarization Error Rate)**, **Author-count $K$ error**.
-3. **Protocol 3 — HITL Efficiency & Frontier MLLM Comparison**:
-   - Measure **HITL correction clicks** required to reach `>98%` attribution accuracy (quantifying annotation effort reduction).
-   - Benchmark against a frontier MLLM (e.g., GPT-6.3 Astra) across **BBox precision, cross-page ID consistency, latency, cost, and privacy**.
-4. **Protocol 4 — Zero-Edit Cross-Modal VLA Transfer (`adapters/embodied_vla/`)**:
-   - Run the **exact unmodified `core/`** on frozen DINOv2 / trajectory streams from **LIBERO** (10–20 multi-stage episodes).
-   - Metrics: **Temporal Boundary F1 / IoU**, **Skill Clustering ARI/NMI**, **Unseen Skill Discovery Recall**, and **CPU latency (ms/episode)**.
+3. **Protocol 3 — Human feedback**
+   - Compare no edits, append-only correction and replay on unseen later pages, with matched budgets and an explicit timing protocol.
+4. **Protocol 4 — Embodied and VLA transfer**
+   - Freeze the kernel. Measure boundaries, cluster identity, discovery, recurrence and latency on held-out demonstrations. The temporal adapter and synthetic tests exist. Work on real trajectories and actual VLA representations remains pending.
 
 ---
 

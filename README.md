@@ -1,5 +1,7 @@
 # TopoProto
 
+Start with the [thesis plan, evidence and embodied transfer protocol](doc/thesis_materials/THESIS_PLAN.md). Step 6 will test the unchanged core on robot demonstrations and frozen VLA representations. Only synthetic temporal inputs have been tested so far.
+
 See the [Step 4f studio guide](doc/HANDOVER_GUIDE.md#step-4f-作者识别与实验工作台) for segmentation, local reruns and independent experiments.
 
 **Spatio-Temporal Open-World Prototype Router** — a domain-agnostic online feature clustering and dynamic prototype memory middleware with spatio-temporal topological continuity constraints.
@@ -50,7 +52,7 @@ uv run pytest -v
 ```
 
 ### 1. Prepare Official CASIA-HWDB 2.0 Dataset (`scripts/01_prepare_hwdb.sh`)
-Downloads `HWDB2.0Train.zip` (335 writers) & `HWDB2.0Test.zip` (84 unseen writers) and extracts height-64 text-line PNGs + manifests to `data/casia_hwdb/processed/` (ignored by git):
+Downloads `HWDB2.0Train.zip` (336 writers) & `HWDB2.0Test.zip` (83 unseen writers) and extracts height-64 text-line PNGs + manifests to `data/casia_hwdb/processed/` (ignored by git):
 ```bash
 bash scripts/01_prepare_hwdb.sh
 ```
