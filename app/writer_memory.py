@@ -9,6 +9,13 @@ from app import manuscript
 from core import DynamicPrototypeMemory, robust_segment_embedding
 
 
+NOISE = {"print","bleed","other"}
+
+
+def excluded(page):
+    return {line for line, kind in page.region_types.items() if kind in NOISE}
+
+
 def key(sp):
     return sp.line_idx, round(sp.x_start, 1), round(sp.x_end, 1)
 
@@ -25,6 +32,8 @@ def samples(session):
         for i, p in enumerate(page.patches):
             lines[p.line_idx].append((i, p))
         for sp in page.spans:
+            if sp.line_idx in excluded(page):
+                continue
             indices = [i for i, p in lines[sp.line_idx]
                        if p.x_start >= sp.x_start and min(p.x_end, p.line_width) <= sp.x_end]
             yield dict(page_id=pid, line_idx=sp.line_idx, x_start=sp.x_start, x_end=sp.x_end,
@@ -44,7 +53,7 @@ def build(session, *, clean=False, trusted_only=False, drop=()):
     seed["ema_decay"] = old.ema_decay
     seed["max_prototypes_per_class"] = old.max_prototypes_per_class
     memory = DynamicPrototypeMemory.from_dict(seed)
-    keep = seed_ids | {r["author_id"] for r in rows}
+    keep = seed_ids | {s.author_id for pid in session.page_order for s in session.pages[pid].spans}
     if not clean:
         keep.update(set(old.class_ids) - set(drop))
     for r in rows:
@@ -95,20 +104,27 @@ def confirm(session, page_id, span_idx=None, value=True):
                                      count=len(selected), timestamp=time.time()))
 
 
-def predict(session, ids, memory, params=None, preserve=True):
+def predict(session, ids, memory, params=None, preserve=True, selected=None):
     """Run only unlocked lines, with private mutable memory, never mutating source pages."""
     trial = session._build_router(seed_memory=active(memory))
+    trial.observations = {}
     pending = {}
     for pid in ids:
         page = copy.copy(session.pages[pid])
         if params is not None:
             page.routing_params = params.copy()
         if not preserve:
-            page.edited_lines, page.manual_overrides = set(), {}
+            reset = selected or {p.line_idx for p in page.patches}
+            reset = reset - excluded(page)
+            page.edited_lines = page.edited_lines - reset
+            page.manual_overrides = {k:v for k,v in page.manual_overrides.items() if k[0] not in reset}
         router = copy.copy(trial)
         for k, v in page.routing_params.items():
             setattr(router, k, v)
-        locked = page.edited_lines | {k[0] for k in page.manual_overrides}
+        locked = excluded(page) | page.edited_lines | {k[0] for k in page.manual_overrides}
+        if selected:
+            locked |= {p.line_idx for p in page.patches} - selected
+            page.routing_params = session.pages[pid].routing_params
         if not locked:
             session._route_single_page(page, router=router)
         else:

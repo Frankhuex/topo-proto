@@ -107,7 +107,10 @@ function refresh(data, changed = true) {
     zoom = 1;
     view.scrollTo(0, 0);
   }
-  if (changed) mark(true);
+  if (changed) {
+    annotationVersion++;
+    mark(true);
+  }
   $("project").textContent = state.project_name;
   $("model").textContent = state.encoder;
   $("undo").disabled = !state.can_undo;
@@ -450,6 +453,28 @@ function renderSelection() {
   if (!selected) return;
   const s = selected;
   node("h2", "第 " + (s.line_idx + 1) + " 行，" + s.author_name, box);
+  if (!draft) {
+    const label = node("label", "整行类型", box);
+    const kind = node("select", "", label);
+    kind.id = "regionKind";
+    for (const [key, text] of Object.entries({
+      body: "正文",
+      signature: "署名",
+      title: "标题",
+      note: "批注",
+      print: "背景印刷（排除）",
+      bleed: "透墨（排除）",
+      other: "其他噪声（排除）",
+    }))
+      kind.add(new Option(text, key));
+    kind.value = s.region_type;
+    kind.onchange = () =>
+      mutate(pageURL(page.page_id) + "/region", { line: s.line_idx, kind: kind.value }, "已更新整行分类");
+    if (s.excluded) {
+      node("small", "该行不参与学习、识别和排版。恢复正文可重新使用。", box);
+      return;
+    }
+  }
   const sampleInfo = {
     human: "已确认，使用 " + s.sample_windows + " 个窗口学习",
     automatic: "自动样本，使用 " + s.sample_windows + " 个窗口学习",
@@ -539,6 +564,90 @@ function commit(action) {
   };
   mutate(pageURL(page.page_id) + "/boundary", body, "已更新当前行，可按 Ctrl+Z 撤销");
 }
+let chosenLines = [],
+  boxing = false;
+function clearBox() {
+  boxing = false;
+  chosenLines = [];
+  $("boxTool").textContent = "框选";
+  canvas.style.cursor = "";
+  $("localOption").disabled = true;
+  $("localOption").textContent = "请先框选";
+  if ($("scope").value === "selection") $("scope").value = "page";
+}
+$("boxTool").onclick = () => {
+  if (!page || busy || draft || mode !== "annotation") return;
+  if (boxing || chosenLines.length) {
+    clearBox();
+    draw();
+    renderSelection();
+    return;
+  }
+  if (canvas.hidden) $("overlay").click();
+  boxing = true;
+  $("boxTool").textContent = "取消框选";
+  canvas.style.cursor = "crosshair";
+  $("hint").textContent = "拖框覆盖文字段中心，重跑会处理整行";
+};
+canvas.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!boxing || space || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    canvas.setPointerCapture(e.pointerId);
+    const inverse = canvas.getScreenCTM().inverse(),
+      point = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(inverse);
+    const start = point(e),
+      rect = shape("rect", { fill: "#0284c733", stroke: "#0284c7", "stroke-width": 4 });
+    canvas.onpointermove = (e) => {
+      const end = point(e);
+      for (const [k, v] of Object.entries({
+        x: Math.min(start.x, end.x),
+        y: Math.min(start.y, end.y),
+        width: Math.abs(start.x - end.x),
+        height: Math.abs(start.y - end.y),
+      }))
+        rect.setAttribute(k, v);
+    };
+    canvas.onpointerup = canvas.onpointercancel = (e) => {
+      canvas.onpointermove(e);
+      const b = rect.getBBox();
+      rect.remove();
+      canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+      clearBox();
+      renderSelection();
+      if (e.type === "pointercancel") return;
+      chosenLines = [
+        ...new Set(
+          page.spans
+            .filter((s) => {
+              const [x, y, r, t] = s.bbox;
+              return (
+                !s.excluded &&
+                (x + r) / 2 >= b.x &&
+                (x + r) / 2 <= b.x + b.width &&
+                (y + t) / 2 >= b.y &&
+                (y + t) / 2 <= b.y + b.height
+              );
+            })
+            .map((s) => s.line_idx),
+        ),
+      ];
+      if (!chosenLines.length) return toast("未选中文字，请覆盖文字段中心");
+      $("localOption").disabled = false;
+      $("localOption").textContent = "框选的 " + chosenLines.length + " 行";
+      $("scope").value = "selection";
+      $("settings").open = true;
+      $("boxTool").textContent = "清除框选";
+      $("right").classList.add("open");
+      $("right").classList.remove("closed");
+      $("scope").scrollIntoView({ block: "nearest" });
+      draw();
+    };
+  },
+  true,
+);
 function draw() {
   canvas.replaceChildren();
   if (!page) return;
@@ -547,10 +656,12 @@ function draw() {
   for (const s of page.spans) {
     const poly = shape("polygon", {
       points: s.polygon.join(" "),
-      fill: s.color,
-      stroke: s.color,
+      fill: s.excluded ? "#64748b" : s.color,
+      stroke: s.excluded ? "#64748b" : s.color,
+      "stroke-dasharray": s.excluded ? "6 4" : "none",
       class: s === selected ? "selected" : s.confirmed ? "verified" : "",
     });
+    if (chosenLines.includes(s.line_idx)) poly.style.strokeWidth = "5px";
     polygons.set(s, poly);
     shape("title", {}, poly).textContent = s.author_name + "，第 " + (s.line_idx + 1) + " 行";
     poly.onclick = () => {
@@ -618,28 +729,98 @@ function draw() {
     preview();
   };
 }
+function readStrategy($ = document.getElementById.bind(document)) {
+  return {
+    routing_mode: $("mode").value,
+    cross_penalty: Number($("cross").value),
+    novelty_threshold: Number($("threshold").value),
+    switch_penalty: Number($("penalty").value),
+    min_segment_len: Number($("minimum").value),
+    matcher: $("matcher").value,
+    policy: $("policy").value,
+    neighbors: Number($("neighbors").value),
+    trim_keep_ratio: Number($("trim").value),
+  };
+}
+const labControl = (id) => $("experiment-" + id);
+const fields = $("strategyFields");
+for (const child of fields.children) $("labStrategy").append(child.cloneNode(true));
+for (const el of $("labStrategy").querySelectorAll("[id]")) el.id = "experiment-" + el.id;
+
+function bindStrategy(root, $) {
+  $("preset").onchange = () => {
+    const values = {
+      book: ["segment", 2.2, 0.52, 4],
+      mixed: ["line", 0.5, 0.55, 2],
+      sign: ["whole", 2.2, 0.6, 1],
+      similar: ["topo", 1, 0.65, 3],
+    }[$("preset").value];
+    if (!values) return;
+    ["mode", "penalty", "threshold", "minimum", "trim", "cross"].forEach((id, i) => {
+      const el = $(id);
+      el.value = [...values, 0.7, 1.1][i];
+      el.oninput?.();
+    });
+    $("mode").onchange();
+  };
+  root.addEventListener("input", (e) => {
+    if (e.target === $("mode") || e.target.matches("input[type=range]")) $("preset").value = "";
+  });
+  $("matcher").onchange = () => {
+    $("kRow").hidden = !["knn", "weighted"].includes($("matcher").value);
+  };
+  for (const el of root.querySelectorAll("input[type=range]")) {
+    el.oninput = () => (el.previousElementSibling.value = el.value);
+  }
+  const compareAll = () => root.id === "labStrategy" && document.getElementById("compare").checked;
+  $("mode").onchange = () => {
+    $("mode").closest("label").hidden = compareAll();
+    root
+      .querySelectorAll(".segment")
+      .forEach((el) => (el.hidden = !compareAll() && ["token", "whole"].includes($("mode").value)));
+    $("trimRow").hidden = !compareAll() && $("mode").value === "token";
+    $("crossRow").hidden = !compareAll() && $("mode").value !== "topo";
+  };
+  $("mode").onchange();
+}
+
+bindStrategy(fields, $);
+bindStrategy($("labStrategy"), labControl);
+$("compare").onchange = () => {
+  labControl("mode").onchange();
+  $("compareHint").textContent = $("compare").checked
+    ? "将依次运行全局、行级、整行、拓扑和逐窗识别。下方显示所有参数，各方式只使用适用的参数。"
+    : "默认只跑下方选中的识别方式。勾选后依次运行五种方式。";
+};
+function writeStrategy(root, $, params) {
+  $("preset").value = "";
+  $("trim").value = params.trim_keep_ratio ?? 0.7;
+  $("matcher").value = params.matcher ?? "multi";
+  $("policy").value = params.policy ?? "open";
+  $("neighbors").value = params.neighbors ?? 3;
+  $("matcher").onchange();
+  $("mode").value = params.routing_mode;
+  $("cross").value = params.cross_penalty ?? 1.1;
+  $("penalty").value = params.switch_penalty;
+  $("minimum").value = params.min_segment_len;
+  $("threshold").value = params.novelty_threshold;
+
+  for (const el of root.querySelectorAll("input[type=range]")) el.oninput();
+  $("mode").onchange();
+}
 function settings(defaults = false) {
+  clearBox();
   const params = {
     routing_mode: state.routing_mode,
     ...state.params,
     ...(defaults ? {} : page?.routing_params),
   };
-  $("mode").value = params.routing_mode;
-  $("penalty").value = params.switch_penalty;
-  $("minimum").value = params.min_segment_len;
-  $("threshold").value = params.novelty_threshold;
+  writeStrategy(fields, $, params);
   $("reroute").disabled = !page;
   if (!defaults) {
     $("scope").value = "page";
     $("preserve").checked = true;
   }
-  for (const el of document.querySelectorAll("input[type=range]")) {
-    el.oninput = () => (el.previousElementSibling.value = el.value);
-    el.oninput();
-  }
-  $("mode").onchange = () =>
-    document.querySelectorAll(".segment").forEach((el) => (el.hidden = $("mode").value === "token"));
-  $("mode").onchange();
 }
 const help = $("help");
 for (const el of document.querySelectorAll(".info")) {
@@ -649,10 +830,12 @@ for (const el of document.querySelectorAll(".info")) {
     el.onfocus =
     el.onclick =
       () => {
+        const dialog = el.closest("dialog");
+        (dialog || document.body).append(help);
         help.textContent = el.dataset.help;
         help.hidden = false;
         const r = el.getBoundingClientRect();
-        const rail = $("right").getBoundingClientRect().left;
+        const rail = dialog || el.closest("#lab") ? 0 : $("right").getBoundingClientRect().left;
         help.style.left =
           (rail > help.offsetWidth + 16
             ? rail - help.offsetWidth - 8
@@ -739,16 +922,26 @@ $("reroute").onclick = () => {
   if (draft) return toast("请先确认或取消正在调整的分界线");
   const scope = $("scope").value;
   const preserve = $("preserve").checked;
+  if (
+    scope === "selection" &&
+    preserve &&
+    chosenLines.every((line) => page.spans.some((s) => s.line_idx === line && s.confirmed))
+  )
+    return toast("框选行都已确认。如需覆盖，请取消保留人工标注");
   const index = state.pages.findIndex((p) => p.page_id === page.page_id);
-  const count = { page: 1, following: state.pages.length - index, all: state.pages.length }[scope];
+  const count = { selection: 1, page: 1, following: state.pages.length - index, all: state.pages.length }[
+    scope
+  ];
   if (
     (!preserve || count > 1) &&
     !confirm(
-      "将重新识别 " +
-        count +
-        " 张图片。" +
-        (preserve ? "已人工编辑的行保持不变。" : "这些图片的人工改标和分界将被清除。") +
-        "可按 Ctrl+Z 撤销，继续吗？",
+      scope === "selection"
+        ? "将清除框选的 " + chosenLines.length + " 行的人工改标和分界，可撤销。继续吗？"
+        : "将重新识别 " +
+            count +
+            " 张图片。" +
+            (preserve ? "已人工编辑的行保持不变。" : "这些图片的人工改标和分界将被清除。") +
+            "可按 Ctrl+Z 撤销，继续吗？",
     )
   )
     return;
@@ -756,13 +949,11 @@ $("reroute").onclick = () => {
     pageURL(page.page_id) + "/reroute",
     {
       scope,
+      lines: scope === "selection" ? chosenLines : undefined,
       preserve,
-      routing_mode: $("mode").value,
-      novelty_threshold: Number($("threshold").value),
-      switch_penalty: Number($("penalty").value),
-      min_segment_len: Number($("minimum").value),
+      ...readStrategy(),
     },
-    "已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
+    scope === "selection" ? "已重跑框选行，可撤销" : "已重新识别 " + count + " 张图片，可按 Ctrl+Z 撤销",
   );
 };
 $("undo").onclick = () =>
@@ -938,6 +1129,13 @@ document.onkeydown = (e) => {
   }
   if (e.target.matches("input,select,textarea") || document.querySelector("dialog[open]")) return;
   if (!workspace || !state) return;
+  if (mode === "lab") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      $("save").click();
+    }
+    return;
+  }
   const key = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && ["z", "s"].includes(key)) {
     e.preventDefault();
@@ -1055,6 +1253,11 @@ async function release() {
 }
 async function beginEditor(id, path, body) {
   const data = await request("api/workspaces", { project_id: id });
+  runs = [];
+  currentRun = null;
+  labPage = null;
+  runNumber = 0;
+  labInitialized = false;
   workspace = data.workspace;
   projectId = data.id;
   revision = data.revision;
@@ -1240,7 +1443,15 @@ const breaks = {
   skip: "忽略此框",
 };
 function displayMode(next) {
+  clearBox();
+  $("boxTool").hidden = next !== "annotation";
   mode = next;
+  main.hidden = mode === "lab";
+  $("lab").hidden = mode !== "lab";
+  $("bamboo").hidden = mode === "lab";
+  $("labOpen").classList.toggle("active", mode === "lab");
+  $("undo").hidden = mode === "lab";
+  if (mode !== "lab") ++countVersion;
   main.classList.toggle("proof", mode === "proof");
   main.classList.toggle("preview", mode === "preview");
   $("proofPanel").hidden = mode !== "proof";
@@ -1280,7 +1491,7 @@ async function flushEdits() {
 async function setMode(next) {
   if (draft) throw Error("请先完成分界线调整");
   await flushEdits();
-  if (next !== "annotation") receiveProof(await request("api/manuscript"));
+  if (next === "proof" || next === "preview") receiveProof(await request("api/manuscript"));
   selected = null;
   focusKey = null;
   displayMode(next);
@@ -1531,3 +1742,472 @@ $("bamboo").onclick = () =>
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   });
+
+function strategyLabel(p) {
+  const title = (id, v) => Array.from($(id).options).find((o) => o.value === v)?.text;
+  return [
+    title("mode", p.routing_mode),
+    title("matcher", p.matcher),
+    title("policy", p.policy),
+    "新作者 " + p.novelty_threshold,
+    "行内 " + p.switch_penalty,
+    "跨行 " + p.cross_penalty,
+    "最短 " + p.min_segment_len,
+    "保留 " + p.trim_keep_ratio,
+    "近邻 " + p.neighbors,
+  ].join(" / ");
+}
+function explainExperiment() {
+  const all = $("labScope").value === "all";
+  $("scopeHint").textContent = all
+    ? "按页序识别全书，前页的预测可影响后页。"
+    : "只重新识别正在查看的这张图片。";
+  $("labSeed").options[1].text = all ? "仅使用导入的参考库" : "参考库和其他页已确认的笔迹";
+  $("seedHint").textContent =
+    $("labSeed").value === "cold"
+      ? "从零区分作者，不读取现有作者笔迹。"
+      : all
+        ? "全书都参与测试，没有其他页可供参考。未导入参考库时请选择空库。"
+        : "可参考本书其他页已确认的笔迹和导入的参考库，当前页标注只用于评分。";
+  showScoring();
+}
+
+let scoreCounts,
+  countVersion = 0;
+function showScoring() {
+  const all = $("reviewed").checked;
+  const hint = $("reviewHint");
+  $("confirmedCount").textContent = scoreCounts ? scoreCounts.confirmed + " 段" : "";
+  $("allCount").textContent = scoreCounts ? scoreCounts.total + " 段" : "";
+  if (!scoreCounts) {
+    hint.textContent = all
+      ? "请先核对所有标注，否则旧的识别错误也会被当成正确答案。"
+      : "未确认的段落仍会识别，但不计分。";
+    return;
+  }
+  const { confirmed, total } = scoreCounts;
+  if (!total) hint.textContent = "没有可评分的文字段，已排除的行不参与。";
+  else if (confirmed === total) hint.textContent = "所有段落均已确认，两种选项的评分相同。";
+  else if (all)
+    hint.textContent =
+      "其中 " + (total - confirmed) + " 段未确认。只有你已逐段核对过，才适合把它们当成正确答案。";
+  else if (!confirmed)
+    hint.textContent = "还没有已确认的标注，本次只展示预测，不计算准确率。可先在作者标注页确认已核对的段落。";
+  else
+    hint.textContent =
+      "共识别 " +
+      total +
+      " 段对应的区域，只对照已确认的 " +
+      confirmed +
+      " 段。其余 " +
+      (total - confirmed) +
+      " 段不计分。";
+}
+async function countScoring() {
+  const version = ++countVersion;
+  const counts = { total: 0, confirmed: 0 };
+  scoreCounts = null;
+  showScoring();
+  const pages = $("labScope").value === "all" ? state.pages : [labPage];
+  try {
+    for (const item of pages) {
+      const data = item.page_id === labPage.page_id ? labPage : await request(pageURL(item.page_id));
+      if (version !== countVersion) return;
+      for (const span of data.spans) {
+        if (span.excluded) continue;
+        counts.total++;
+        if (span.confirmed) counts.confirmed++;
+      }
+    }
+    scoreCounts = counts;
+    showScoring();
+  } catch {
+    if (version === countVersion) $("reviewHint").textContent += " 暂时无法统计段数。";
+  }
+}
+
+$("labScope").onchange = () => {
+  $("confirmedOnly").checked = true;
+  explainExperiment();
+  countScoring();
+};
+$("labSeed").onchange = explainExperiment;
+$("confirmedOnly").onchange = $("reviewed").onchange = showScoring;
+let labInitialized = false,
+  annotationVersion = 0;
+$("labReset").onclick = () => {
+  writeStrategy($("labStrategy"), labControl, {
+    routing_mode: "segment",
+    switch_penalty: 2.2,
+    novelty_threshold: 0.52,
+    min_segment_len: 4,
+  });
+};
+let runs = [],
+  currentRun = null,
+  labPage,
+  runNumber = 0,
+  errorIndex = -1;
+const labPane = (id) => {
+  $("lab").dataset.pane = id;
+  for (const btn of $("labNav").children) btn.classList.toggle("active", btn.dataset.pane === id);
+};
+for (const btn of $("labNav").children) btn.onclick = () => labPane(btn.dataset.pane);
+function runTitle(r) {
+  return (
+    "#" + r.number + " " + Array.from($("mode").options).find((o) => o.value === r.params.routing_mode).text
+  );
+}
+function samePage(r, p) {
+  return r?.pages.find((q) => q.page_id === p.page_id && q.image_version === p.image_version);
+}
+function labConfig() {
+  return {
+    page_id: $("labScope").value === "all" ? null : labPage.page_id,
+    reference: $("labSeed").value === "reference",
+    reviewed: $("reviewed").checked,
+    multiscale: $("multiscale").checked,
+    params: readStrategy(labControl),
+  };
+}
+function labNotice() {
+  const n = $("labNotice");
+  n.hidden = true;
+  if (!currentRun) return;
+  const config = labConfig();
+  const changed =
+    ["page_id", "reference", "reviewed", "multiscale"].some((k) => config[k] !== currentRun[k]) ||
+    Object.entries(config.params).some(
+      ([k, v]) => !(k === "routing_mode" && $("compare").checked) && v !== currentRun.params[k],
+    );
+  const p = samePage(currentRun, labPage);
+  if (!p) n.textContent = "所选实验没有这张图片的预测。可运行新实验或切换历史记录。";
+  else if (currentRun.annotationVersion !== annotationVersion)
+    n.textContent = "工程已更新，当前对照和评分保留实验当时的标注。请重新运行以使用最新标注。";
+  else if (changed) n.textContent = "当前设置与 " + runTitle(currentRun) + " 不同，画面仍显示该次结果。";
+  else return;
+  n.hidden = false;
+}
+$("labOptions").addEventListener("input", () => queueMicrotask(labNotice));
+$("labOptions").addEventListener("change", labNotice);
+$("labReset").addEventListener("click", labNotice);
+
+$("labOpen").onclick = () =>
+  run(async () => {
+    if (!page || draft) throw Error("请先选择图片并完成当前操作");
+    if (mode === "lab") return;
+    await setMode("lab");
+    if (!labInitialized) {
+      writeStrategy($("labStrategy"), labControl, readStrategy());
+      labInitialized = true;
+      $("compare").checked = $("multiscale").checked = $("labErrors").checked = false;
+      $("labSeed").value = "cold";
+      $("labScope").value = "page";
+      $("labStatus").textContent = "";
+      $("labBase").replaceChildren(new Option("评分答案", ""));
+    }
+    $("labReport").scrollTop = 0;
+    $("labImage").replaceChildren(...state.pages.map((p) => new Option(p.display_name, p.page_id)));
+    $("compare").onchange();
+    labPane(currentRun ? "labView" : "labOptions");
+    setLabPage(page, true);
+    historyRows();
+  });
+function setLabPage(p, entering = false) {
+  const previous = labPage;
+  labPage = p;
+  $("labImage").value = p.page_id;
+  $("labImage").title = p.display_name;
+  $("labPrev").disabled = $("labImage").selectedIndex <= 0;
+  $("labNext").disabled = $("labImage").selectedIndex >= state.pages.length - 1;
+  errorIndex = -1;
+  if ((entering && previous !== p) || ($("labScope").value === "page" && previous?.page_id !== p.page_id))
+    $("confirmedOnly").checked = true;
+  explainExperiment();
+  if (entering || $("labScope").value === "page") countScoring();
+  resetCamera();
+  renderLab();
+}
+async function goLabPage(pid) {
+  if (pid === labPage.page_id) return;
+  try {
+    setLabPage(pid === page.page_id ? page : await request(pageURL(pid)));
+  } finally {
+    $("labImage").value = labPage.page_id;
+  }
+}
+$("labImage").onchange = () => run(() => goLabPage($("labImage").value));
+for (const [key, offset] of [
+  ["labPrev", -1],
+  ["labNext", 1],
+])
+  $(key).onclick = () => run(() => goLabPage(state.pages[$("labImage").selectedIndex + offset].page_id));
+
+$("labRun").onclick = () =>
+  run(async () => {
+    const config = labConfig();
+    const modes = $("compare").checked
+      ? ["segment", "line", "whole", "topo", "token"]
+      : [config.params.routing_mode];
+    $("lab").inert = true;
+    try {
+      for (const routing_mode of modes) {
+        $("labStatus").textContent = "正在识别 " + (modes.indexOf(routing_mode) + 1) + " / " + modes.length;
+        const result = await request("api/experiment", {
+          ...config,
+          params: { ...config.params, routing_mode },
+        });
+        Object.assign(result, {
+          page_id: config.page_id,
+          number: ++runNumber,
+          annotationVersion,
+          time: new Date().toISOString(),
+          project: state.project_name,
+          revision,
+        });
+        runs = [result, ...runs].slice(0, 12);
+        currentRun = result;
+        errorIndex = -1;
+        historyRows();
+        renderLab();
+      }
+      $("labReport").scrollTop = 0;
+      $("labStatus").textContent = "完成 " + modes.length + " 次实验，未改动标注";
+      labPane("labView");
+    } catch (e) {
+      $("labStatus").textContent = e.message;
+      toast(e.message);
+    } finally {
+      $("lab").inert = false;
+    }
+  });
+
+function errors() {
+  return currentRun?.pages.flatMap((p) => p.predictions.filter((s) => s.error).map((s) => ({ p, s }))) ?? [];
+}
+function locateError(delta) {
+  return run(async () => {
+    const list = errors();
+    if (!list.length) return;
+    const i =
+      errorIndex < 0 ? (delta < 0 ? list.length - 1 : 0) : (errorIndex + delta + list.length) % list.length;
+    const { p, s } = list[i];
+    if (!state.pages.some((q) => q.page_id === p.page_id && q.image_version === p.image_version))
+      throw Error("该图片已移除，请重新运行实验");
+    await goLabPage(p.page_id);
+    errorIndex = i;
+    const [x, y, r, b] = s.bbox;
+    camera = {
+      x: (x + r) / 2,
+      y: (y + b) / 2,
+      zoom: Math.min(10, Math.max(2, (p.width / Math.max(1, r - x)) * 0.85)),
+    };
+    labPane("labView");
+    renderLab();
+  });
+}
+$("prevError").onclick = () => locateError(-1);
+$("nextError").onclick = () => locateError(1);
+let camera;
+function resetCamera() {
+  camera = { zoom: 1, x: labPage.image_width / 2, y: labPage.image_height / 2 };
+}
+function syncCamera() {
+  const w = labPage.image_width / camera.zoom,
+    h = labPage.image_height / camera.zoom;
+  camera.x = Math.max(w / 2, Math.min(labPage.image_width - w / 2, camera.x));
+  camera.y = Math.max(h / 2, Math.min(labPage.image_height - h / 2, camera.y));
+  for (const svg of $("labPanes").querySelectorAll("svg"))
+    svg.setAttribute("viewBox", [camera.x - w / 2, camera.y - h / 2, w, h].join(" "));
+  $("labFit").textContent = Math.round(camera.zoom * 100) + "%";
+}
+function zoomLab(factor, point = camera) {
+  const old = camera.zoom;
+  camera.zoom = Math.min(16, Math.max(1, old * factor));
+  camera.x += (point.x - camera.x) * (1 - old / camera.zoom);
+  camera.y += (point.y - camera.y) * (1 - old / camera.zoom);
+  syncCamera();
+}
+$("labPlus").onclick = () => zoomLab(1.35);
+$("labMinus").onclick = () => zoomLab(1 / 1.35);
+$("labFit").onclick = () => {
+  resetCamera();
+  syncCamera();
+};
+function bindCamera(svg) {
+  let drag;
+  svg.onwheel = (e) => {
+    e.preventDefault();
+    zoomLab(
+      e.deltaY < 0 ? 1.18 : 1 / 1.18,
+      new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()),
+    );
+  };
+  svg.onpointerdown = (e) => {
+    svg.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, cx: camera.x, cy: camera.y, scale: svg.getScreenCTM().a };
+  };
+  svg.onpointermove = (e) => {
+    if (!drag) return;
+    camera.x = drag.cx - (e.clientX - drag.x) / drag.scale;
+    camera.y = drag.cy - (e.clientY - drag.y) / drag.scale;
+    syncCamera();
+  };
+  svg.onlostpointercapture = () => (drag = null);
+}
+function labScan(id, spans, truth = false) {
+  const root = $(id);
+  root.replaceChildren();
+  const svg = shape("svg", {}, root);
+  shape("image", { href: imageURL(labPage), width: labPage.image_width, height: labPage.image_height }, svg);
+  const focus = errors()[errorIndex]?.s;
+  for (const s of spans) {
+    if (!truth && $("labErrors").checked && !s.error) continue;
+    const color = s.error
+      ? "#dc2626"
+      : truth
+        ? s.color
+        : (s.matched_color ?? "hsl(" + ((s.author_id * 137.51) % 360) + " 76% 40%)");
+    const poly = shape("polygon", { points: s.polygon.join(" "), fill: color, stroke: color }, svg);
+    if (s.error) {
+      poly.style.strokeWidth = s === focus ? "5px" : "3px";
+      poly.style.fillOpacity = ".32";
+    }
+    shape("title", {}, poly).textContent = truth ? s.author_name : "预测组 " + s.author_id;
+  }
+  bindCamera(svg);
+}
+function renderLab() {
+  const p = samePage(currentRun, labPage);
+  const picker = $("labBase"),
+    last = picker.value;
+  picker.replaceChildren(new Option(p ? "评分答案" : "现有标注", ""));
+  for (const r of runs)
+    if (r !== currentRun && samePage(r, labPage)) picker.add(new Option(runTitle(r), r.number));
+  if (Array.from(picker.options).some((o) => o.value === last)) picker.value = last;
+  const base = samePage(
+    runs.find((r) => r.number === Number(picker.value)),
+    labPage,
+  );
+  labScan("labLeft", base?.predictions ?? p?.truth ?? labPage.spans.filter((s) => !s.excluded), !base);
+  $("labTitle").textContent = p ? runTitle(currentRun) + " 预测" : "原图，待预测";
+  labScan("labRight", p?.predictions ?? []);
+  syncCamera();
+  const count = errors().length;
+  $("nextError").disabled = $("prevError").disabled = !count;
+  $("nextError").textContent = count
+    ? "下一处错误 " + (errorIndex < 0 ? "共 " + count : errorIndex + 1 + " / " + count)
+    : "无错误定位";
+  labNotice();
+}
+$("labBase").onchange = $("labErrors").onchange = renderLab;
+
+async function inspectRun(r, restore) {
+  const target = r.pages.find((p) =>
+    state.pages.some((q) => q.page_id === p.page_id && q.image_version === p.image_version),
+  );
+  if (!target) throw Error("实验图片已移除");
+  if (!samePage(r, labPage)) await goLabPage(target.page_id);
+  currentRun = r;
+  errorIndex = -1;
+  if (restore) {
+    $("compare").checked = false;
+    $("labScope").value = r.page_id ? "page" : "all";
+    $("labSeed").value = r.reference ? "reference" : "cold";
+    $("multiscale").checked = r.multiscale;
+    $(r.reviewed && r.annotationVersion === annotationVersion ? "reviewed" : "confirmedOnly").checked = true;
+    writeStrategy($("labStrategy"), labControl, r.params);
+    $("compare").onchange();
+    explainExperiment();
+    countScoring();
+    labPane("labOptions");
+    $("labStatus").textContent = "已回填 " + runTitle(r) + " 的参数";
+    document.querySelector(".labScroll").scrollTop = 0;
+  } else labPane("labView");
+  historyRows();
+  renderLab();
+}
+function accuracy(m) {
+  return m.num_samples ? (100 * m.hungarian_acc).toFixed(1) + "%" : "未评分";
+}
+function historyRows() {
+  const metrics = $("labMetrics"),
+    root = $("labHistory");
+  metrics.replaceChildren();
+  root.replaceChildren();
+  $("saveMetrics").disabled = $("saveRuns").disabled = !runs.length;
+  if (!currentRun) {
+    node("p", "运行实验后，在这里查看准确率和错误区域。", metrics);
+    return;
+  }
+  const r = currentRun,
+    m = r.metrics;
+  node("b", runTitle(r), metrics);
+  node(
+    "small",
+    (r.page_id ? r.pages[0].name : "全书 " + r.pages.length + " 页") +
+      " / " +
+      (r.reviewed ? "全部标注" : "已确认标注"),
+    metrics,
+  );
+  if (m.num_samples) {
+    const grid = node("div", "", metrics, "metricsGrid");
+    for (const [label, value] of [
+      ["准确率", accuracy(m)],
+      ["分界 F1", m.boundary_f1 ?? "—"],
+      ["ARI", m.ari],
+      ["NMI", m.nmi],
+      ["预测 / 实际人数", m.k_pred + " / " + m.k_true],
+      ["采样点", m.num_samples],
+    ]) {
+      const cell = node("div", "", grid);
+      node("small", label, cell);
+      node("b", value, cell);
+    }
+    const n = errors().length;
+    if (n) button(metrics, "定位错误段（" + n + "）", () => locateError(1)).className = "errorLink";
+    else node("small", "评分区域内未发现归属错误", metrics);
+  } else node("p", "没有可评分的标注，仅显示预测。", metrics);
+  for (const item of runs) {
+    const row = node("div", "", root, "runRow" + (item === r ? " current" : ""));
+    node("b", runTitle(item) + "   " + accuracy(item.metrics), row);
+    node(
+      "small",
+      (item.page_id ? item.pages[0].name : "整本书") +
+        " / " +
+        (item.multiscale ? "双尺度" : "单尺度") +
+        " / " +
+        (item.reference ? "参考库" : "空库"),
+      row,
+    );
+    const detail = node("details", "", row);
+    node("summary", "参数详情", detail);
+    node("small", strategyLabel(item.params), detail);
+    button(row, "查看", () => run(() => inspectRun(item, false)));
+    button(row, "回填参数", () => run(() => inspectRun(item, true)));
+  }
+}
+function exportRuns(csv) {
+  const rows = runs.map((r) => ({
+    number: r.number,
+    time: r.time,
+    multiscale: r.multiscale,
+    revision: r.revision,
+    pages: r.pages.length,
+    reference: r.reference,
+    reviewed: r.reviewed,
+    ...r.params,
+    ...r.metrics,
+  }));
+  const keys = [...new Set(rows.flatMap(Object.keys))];
+  const text = csv
+    ? [keys.join(","), ...rows.map((r) => keys.map((k) => r[k] ?? "").join(","))].join("\r\n")
+    : JSON.stringify(runs, null, 2);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([text], { type: csv ? "text/csv" : "application/json" }));
+  link.download = "topoproto." + (csv ? "csv" : "json");
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+$("saveRuns").onclick = () => exportRuns(false);
+$("saveMetrics").onclick = () => exportRuns(true);

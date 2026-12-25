@@ -25,6 +25,11 @@ from app.session import HITLSession
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+class Region(BaseModel):
+    line: int
+    kind: Literal["body","signature","title","note","print","bleed","other"]
+
+
 class ConfirmWriter(BaseModel):
     span_idx: int | None = Field(default=None, ge=0)
     value: bool = True
@@ -77,12 +82,26 @@ class RerouteRequest(BaseModel):
 
 
 class PageRerouteRequest(BaseModel):
-    scope: Literal["page", "following", "all"] = "page"
+    lines: list[int] | None = None
+    scope: Literal["page", "following", "all", "selection"] = "page"
     preserve: bool = True
-    routing_mode: Literal["token", "segment"]
+    routing_mode: Literal["token", "segment", "whole", "line", "topo"]
+    matcher: Literal["multi","center","knn","weighted"] | None = None
+    policy: Literal["open","fixed","frozen"] | None = None
+    neighbors: int | None = Field(default=None, ge=1, le=15)
+    trim_keep_ratio: float | None = Field(default=None, ge=.1, le=1)
+    cross_penalty: float | None = Field(default=None, ge=0, le=10)
     novelty_threshold: float = Field(ge=0, le=1)
     switch_penalty: float = Field(ge=0, le=100)
     min_segment_len: int = Field(ge=1, le=1000)
+
+
+class Experiment(BaseModel):
+    multiscale: bool = False
+    page_id: str | None = None
+    reference: bool = False
+    reviewed: bool = False
+    params: PageRerouteRequest
 
 
 class MergeRequest(BaseModel):
@@ -241,11 +260,33 @@ def create_app(
         policy = "private, max-age=86400, immutable" if versioned else "private, no-cache"
         return FileResponse(path=img_path, headers={"Cache-Control": policy})
 
+    @app.post("/api/experiment")
+    def experiment(req: Experiment, sess: HITLSession = Depends(current_session)):
+        from app.experiments import experiment
+        params = req.params.model_dump(exclude_none=True, exclude={"lines", "scope", "preserve"})
+        try:
+            return experiment(sess, req.page_id, params, reference=req.reference, reviewed=req.reviewed, multiscale=req.multiscale)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/pages/{page_id}/region")
+    def region(page_id: str, req: Region, sess: HITLSession = Depends(current_session)):
+        page = sess.pages.get(page_id)
+        if not page or not any(s.line_idx == req.line for s in page.spans):
+            raise HTTPException(404, "未找到检测行")
+        sess._push_undo_snapshot()
+        page.region_types[req.line] = req.kind
+        wm.replay(sess)
+        return {"state": sess.serialize_state(), "page": sess.serialize_page(page_id)}
+
     @app.post("/api/pages/{page_id}/reroute")
     def reroute_pages(page_id: str, req: PageRerouteRequest, sess: HITLSession = Depends(current_session)) -> dict[str, Any]:
         if page_id not in sess.pages:
             raise HTTPException(404, "图片不存在")
-        sess.reroute_pages(page_id, **req.model_dump())
+        try:
+            sess.reroute_pages(page_id, **req.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         return {"state": sess.serialize_state(), "page": sess.serialize_page(page_id)}
 
     @app.post("/api/pages/{page_id}/rename")

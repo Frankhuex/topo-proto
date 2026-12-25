@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from adapters.handwriting import strategies
 from app import author_colors, manuscript, writer_memory as wm
 
 import cv2
@@ -74,6 +75,7 @@ class PageState:
     display_name: str = ""
     routing_params: dict[str, Any] = field(default_factory=dict)
 
+    region_types: dict[int,str] = field(default_factory=dict)
     edited_lines: set[int] = field(default_factory=set)
     # Manual human overrides: (line_idx, round(x_start, 1), round(x_end, 1)) -> author_id
     manual_overrides: dict[tuple[int, float, float], int] = field(default_factory=dict)
@@ -324,10 +326,7 @@ class HITLSession:
             router = copy.copy(self.router)
             for key, value in state.routing_params.items():
                 setattr(router, key, value)
-        res = router.route(
-            TokenBatch(state.embeddings, edges, weights),
-            update_memory=update_memory,
-        )
+        res = strategies.route(router, TokenBatch(state.embeddings, edges, weights), state.patches, update_memory)
         locked_lines = state.edited_lines | {key[0] for key in state.manual_overrides}
         locked = [copy.copy(sp) for sp in state.spans if sp.line_idx in locked_lines]
         if locked and len(state.labels) == len(state.patches):
@@ -357,23 +356,38 @@ class HITLSession:
 
     def reroute_pages(
         self, page_id: str, scope: str, preserve: bool, routing_mode: str,
-        novelty_threshold: float, switch_penalty: float, min_segment_len: int,
+        novelty_threshold: float, switch_penalty: float, min_segment_len: int, lines=None, **extra,
     ) -> None:
         """Stage updates against private memory, then commit as one undoable operation."""
         start = self.page_order.index(page_id)
-        targets = {"page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
+        selected = None
+        if scope == "selection":
+            selected = set(lines or [])
+            st = self.pages[page_id]
+            if not selected or not selected <= {s.line_idx for s in st.spans} - wm.excluded(st):
+                raise ValueError("请框选有效文字行")
+        targets = {"selection":[page_id], "page": [page_id], "following": self.page_order[start:], "all": self.page_order}[scope]
         params = dict(routing_mode=routing_mode, novelty_threshold=novelty_threshold,
-                      switch_penalty=switch_penalty, min_segment_len=min_segment_len)
+                      switch_penalty=switch_penalty, min_segment_len=min_segment_len, **extra)
         base = self.router.memory
-        if not preserve:
+        if not preserve and params.get("policy","open") == "open":
             # Discard samples from lines about to be reset before predicting them.
             subset = copy.copy(self)
             subset.page_order = [pid for pid in self.page_order if pid not in targets]
+            if selected:
+                subset.pages = self.pages.copy()
+                partial = copy.copy(st)
+                partial.spans = [s for s in st.spans if s.line_idx not in selected]
+                subset.pages[page_id] = partial
+                subset.page_order = self.page_order
             base, _ = wm.build(subset, clean=True)
-        pending = wm.predict(self, targets, base, params, preserve)
+        pending = wm.predict(self, targets, base, params, preserve, selected)
         self._push_undo_snapshot()
         self.pages.update(pending)
-        wm.replay(self)
+        if params.get("policy") == "frozen":
+            self.writer_samples = None
+        else:
+            wm.replay(self)
 
     def reroute_all(
         self,
@@ -404,8 +418,12 @@ class HITLSession:
                 st.edited_lines.clear()
                 st.routing_params.clear()
 
-        for pid in self.page_order:
-            self._route_single_page(self.pages[pid], update_memory=True)
+        if any(wm.excluded(p) for p in self.pages.values()):
+            self.pages.update(wm.predict(self, self.page_order, self.router.memory))
+            wm.replay(self)
+        else:
+            for pid in self.page_order:
+                self._route_single_page(self.pages[pid], update_memory=True)
 
     # ---------------- HITL Operations & Undo ----------------
 
@@ -428,6 +446,7 @@ class HITLSession:
                 pid: {
                     "display_name": st.display_name,
                     "routing_params": st.routing_params.copy(),
+                    "region_types": st.region_types.copy(),
                     "edited_lines": st.edited_lines.copy(),
                     "labels": st.labels.copy(),
                     "confidences": st.confidences.copy(),
@@ -467,6 +486,7 @@ class HITLSession:
                 st = self.pages[pid]
                 st.display_name = p_snap["display_name"]
                 st.routing_params = p_snap["routing_params"]
+                st.region_types = p_snap["region_types"]
                 st.edited_lines = p_snap["edited_lines"]
                 st.labels = p_snap["labels"]
                 st.confidences = p_snap["confidences"]
@@ -686,6 +706,8 @@ class HITLSession:
             ys = [p[1] for p in pts]
             spans_out.append(
                 {
+                    "region_type": st.region_types.get(sp.line_idx,"body"),
+                    "excluded": sp.line_idx in wm.excluded(st),
                     "span_idx": idx,
                     "confirmed": wm.confirmed(st, sp),
                     "sample_status": sources.get(wm.key(sp), {}).get("status"),
@@ -788,6 +810,8 @@ class HITLSession:
             page_ser = self.serialize_page(pid)
             img_rgb = load_image_rgb(st.image_path) if with_ocr_text else None
             for sp in page_ser["spans"]:
+                if sp["excluded"]:
+                    continue
                 text_val: str | None = None
                 if with_ocr_text and img_rgb is not None and ocr_engine is not None:
                     crop = unwarp_line_polygon(
@@ -876,6 +900,7 @@ class HITLSession:
                         "image_filename": img_fname,
                         "display_name": st.display_name or pid,
                         "routing_params": st.routing_params,
+                        "region_types": st.region_types,
                         "edited_lines": sorted(st.edited_lines),
                         "image_width": st.image_width,
                         "image_height": st.image_height,
@@ -1089,10 +1114,11 @@ class HITLSession:
                     page_id=pid,
                     image_path=img_disk_path,
                     display_name=pm.get("display_name") or pid,
+                    region_types={int(k):v for k,v in pm.get("region_types",{}).items()},
                     edited_lines=set(pm.get("edited_lines", [])),
                     routing_params={
                         key: pm["routing_params"][key]
-                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len")
+                        for key in ("routing_mode", "novelty_threshold", "switch_penalty", "min_segment_len", "cross_penalty", "trim_keep_ratio", "matcher", "policy", "neighbors")
                         if key in pm.get("routing_params", {})
                     },
                     image_width=det_res.image_width,

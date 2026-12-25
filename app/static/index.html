@@ -4,8 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>TopoProto 手写标注工作台</title>
-    <link rel="stylesheet" href="studio.css?v=11" />
-    <script defer src="studio.js?v=11"></script>
+    <link rel="stylesheet" href="studio.css?v=18" />
+    <script defer src="studio.js?v=18"></script>
   </head>
   <body>
     <header>
@@ -55,9 +55,9 @@
     </div>
     <div id="modes" hidden>
       <button id="annotationTab" class="active">作者标注</button>
-      <button id="proofTab">正文校对</button>
-      <button id="previewTab">阅读预览</button>
-      <i></i><button id="bamboo">下载 BambooPress JSON</button>
+      <button id="labOpen">算法实验</button>
+      <button id="proofTab">正文校对</button><button id="previewTab">阅读预览</button> <i></i
+      ><button id="bamboo">下载 BambooPress JSON</button>
     </div>
     <main hidden>
       <aside id="left">
@@ -72,7 +72,8 @@
       <section>
         <nav>
           <button id="toggleLeft" title="切换图片栏">图片</button><b id="current"></b><i></i>
-          <button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
+          <button id="boxTool" title="拖框选择中心落在框内的文字段，按整行重跑">框选</button
+          ><button id="overlay">隐藏标注</button><button id="minus" aria-label="缩小">−</button
           ><button id="zoom" title="恢复适应宽度">100%</button><button id="plus" aria-label="放大">＋</button
           ><button id="toggleRight">工具</button>
         </nav>
@@ -100,45 +101,106 @@
         </details>
         <details id="settings">
           <summary>识别设置</summary>
-          <label
-            >识别方式<button
-              class="info"
-              data-help="智能分段会结合前后笔迹判断换人位置，适合连续书写。逐窗识别会单独判断每一小块，更容易产生零碎区域。"
+          <div id="strategyFields">
+            <label
+              >场景预设<select id="preset">
+                <option value="">自定义</option>
+                <option value="book">连续正文</option>
+                <option value="mixed">行内换人</option>
+                <option value="sign">独立署名</option>
+                <option value="similar">相似笔迹</option>
+              </select></label
             >
-              i</button
-            ><select id="mode">
-              <option value="segment">智能分段</option>
-              <option value="token">逐窗识别</option>
-            </select></label
-          >
-          <label class="segment"
-            >分段稳定性<button
-              class="info"
-              data-help="同一个人的字被切得太碎时，试着调高。调低后更容易发现短暂的换人。"
+            <small>预设仅供试验。提高新作者阈值更容易分出新人，也可能拆散同一人。</small>
+            <label
+              >识别方式<button
+                class="info"
+                data-help="全局模式跨行合并。行级模式允许行内换人。整行模式每个检测框只选一位作者。拓扑模式单独控制跨行切换。逐窗模式使用相邻笔迹投票。"
+              >
+                i</button
+              ><select id="mode">
+                <option value="segment">全局 DP</option>
+                <option value="line">行级 DP</option>
+                <option value="whole">整行识别（独立检测框）</option>
+                <option value="topo">拓扑感知 DP</option>
+                <option value="token">逐窗识别</option>
+              </select></label
             >
-              i</button
-            ><output></output><input id="penalty" type="range" min="0.6" max="4.5" step="0.1"
-          /></label>
-          <label
-            >新作者判定阈值<button
-              class="info"
-              data-help="调高后，笔迹必须更像才会归给已有作者。如果同一人被识别成好几位，可适当调低。"
-            >
-              i</button
-            ><output></output><input id="threshold" type="range" min="0.2" max="0.8" step="0.01"
-          /></label>
-          <label class="segment"
-            >最短连续片段<button
-              class="info"
-              data-help="每段至少包含多少个分析窗口。调大可减少碎片，但短短几个字的换人可能被忽略。"
-            >
-              i</button
-            ><output></output><input id="minimum" type="range" min="2" max="8"
-          /></label>
+            <label class="segment"
+              >分段稳定性<button
+                class="info"
+                data-help="同一个人的字被切得太碎时，试着调高。调低后更容易发现短暂的换人。"
+              >
+                i</button
+              ><output></output><input id="penalty" type="range" min="0" max="10" step="0.1"
+            /></label>
+            <label id="crossRow"
+              >跨行切换惩罚<button class="info" data-help="数值越低，越允许在换行处换人。">i</button
+              ><output></output><input type="range" min="0" max="10" step="0.05" id="cross"
+            /></label>
+            <label
+              >新作者判定阈值<button
+                class="info"
+                data-help="调高后，笔迹必须更像才会归给已有作者。如果同一人被识别成好几位，可适当调低。"
+              >
+                i</button
+              ><output></output><input id="threshold" type="range" min="0.05" max="0.95" step="0.01"
+            /></label>
+            <label class="segment"
+              >最短连续片段<button
+                class="info"
+                data-help="每段至少包含多少个分析窗口。调大可减少碎片，但短短几个字的换人可能被忽略。"
+              >
+                i</button
+              ><output></output><input id="minimum" type="range" min="1" max="20"
+            /></label>
+            <details>
+              <summary>高级设置</summary>
+              <label
+                >作者匹配<button
+                  class="info"
+                  data-help="多原型选最相似笔迹，单中心取平均，近邻按最近的几份样本投票，加权会优先相信最像的样本。逐窗搭配非默认匹配或作者库时逐窗直接判断，不做平滑。"
+                >
+                  i</button
+                ><select id="matcher">
+                  <option value="multi">多原型</option>
+                  <option value="center">单中心</option>
+                  <option value="knn">KNN 投票</option>
+                  <option value="weighted">加权 KNN</option>
+                </select></label
+              >
+              <label id="kRow"
+                >近邻数<button class="info" data-help="设为 1 只看最近样本，增大后多数作者影响更大。">
+                  i</button
+                ><output></output><input id="neighbors" type="range" min="1" max="15"
+              /></label>
+              <label
+                >本次作者库<button
+                  class="info"
+                  data-help="开放允许新作者。固定只更新已有作者。冻结只读，之后手动确认或重建会重新学习。固定与冻结忽略新作者阈值。"
+                >
+                  i</button
+                ><select id="policy">
+                  <option value="open">开放</option>
+                  <option value="fixed">固定作者名单</option>
+                  <option value="frozen">冻结记忆</option>
+                </select></label
+              >
+              <label id="trimRow"
+                >笔迹保留比例<button
+                  class="info"
+                  data-help="调低可减少异常笔迹影响，调高会保留更多细节。逐窗模式不使用。"
+                >
+                  i</button
+                ><output></output><input id="trim" type="range" min=".1" max="1" step=".05"
+              /></label>
+            </details>
+          </div>
           <label
             >应用范围
             <select id="scope">
-              <option value="page">仅当前图片</option>
+              <option value="selection" disabled id="localOption">请先框选</option>
+              <option selected value="page">仅当前图片</option>
               <option value="following">当前图片及后续图片</option>
               <option value="all">全部图片</option>
             </select></label
@@ -183,7 +245,8 @@
       <h2 id="colorTitle"></h2>
       <div id="colorSample">手写文字标注预览</div>
       <div id="colorPresets"></div>
-      <label id="colorFields">自定义
+      <label id="colorFields"
+        >自定义
         <input type="color" id="colorPicker" aria-label="选择颜色" />
         <input id="colorCode" aria-label="十六进制颜色" maxlength="7" spellcheck="false" />
       </label>
@@ -197,7 +260,8 @@
     <dialog id="deleteDialog" aria-labelledby="deleteTitle">
       <h2 id="deleteTitle"></h2>
       <p id="deleteDetails"></p>
-      <label>删除后如何处理其他页
+      <label
+        >删除后如何处理其他页
         <select id="deleteMode">
           <option value="keep">保留现有标注，只重建作者库</option>
           <option value="reroute">重建作者库，重新识别未锁定行</option>
@@ -205,15 +269,21 @@
       </label>
       <p id="deleteReport" aria-live="polite"></p>
       <small>参考库保留。可在当前工作区撤销，保存到云端后其他人才能看到修改。</small>
-      <div class="memoryTools"><button data-close autofocus>取消</button><button id="deleteApply" disabled>确认删除</button></div>
+      <div class="memoryTools">
+        <button data-close autofocus>取消</button><button id="deleteApply" disabled>确认删除</button>
+      </div>
     </dialog>
     <dialog id="memoryDialog">
       <h2>重建作者库</h2>
-      <p>按现有标注重新计算笔迹，保留参考作者，移除没有区域的非参考作者。已有可用确认样本的作者不再吸收自动标注。</p>
+      <p>
+        按现有标注重新计算笔迹，保留参考作者，移除没有区域的非参考作者。已有可用确认样本的作者不再吸收自动标注。
+      </p>
       <label><input type="checkbox" id="predictAgain" /> 用确认样本和参考库重新识别未锁定的行</label>
       <p id="memoryReport" aria-live="polite"></p>
       <small>重跑改变分界时，原有校对文字可能无法匹配。可撤销，保存后才写入云端。</small>
-      <div class="memoryTools"><button data-close>取消</button><button class="primary" id="applyMemory">应用重建</button></div>
+      <div class="memoryTools">
+        <button data-close>取消</button><button class="primary" id="applyMemory">应用重建</button>
+      </div>
     </dialog>
     <dialog id="create">
       <form id="form">
@@ -258,5 +328,113 @@
     </dialog>
     <div id="help" role="tooltip" hidden></div>
     <div id="toast" role="status" hidden></div>
+    <div id="lab" hidden>
+      <div id="labNav">
+        <button data-pane="labOptions">配置</button><button data-pane="labView">对照</button
+        ><button data-pane="labReport">结果</button>
+      </div>
+      <div id="labOptions">
+        <div class="labScroll">
+          <h2>实验配置</h2>
+          <small>单独预测，不改变工程标注。</small>
+          <div class="labFields">
+            <div>
+              <label for="labScope">识别范围</label>
+              <select id="labScope" aria-describedby="scopeHint">
+                <option value="page">当前图片</option>
+                <option value="all">整本书</option>
+              </select>
+              <small id="scopeHint"></small>
+            </div>
+            <div>
+              <label for="labSeed">识别前可用的作者笔迹</label>
+              <select id="labSeed" aria-describedby="seedHint">
+                <option value="cold">从空作者库开始</option>
+                <option value="reference">参考库和其他页已确认的笔迹</option>
+              </select>
+              <small id="seedHint"></small>
+            </div>
+          </div>
+          <div class="labHead"><b>实验参数</b><button id="labReset">恢复默认参数</button></div>
+          <div class="labFields">
+            <div>
+              <label><input id="compare" type="checkbox" />比较五种分段方式</label>
+              <small id="compareHint">默认只跑下方选中的识别方式。勾选后依次运行五种方式。</small>
+            </div>
+            <div>
+              <label><input id="multiscale" type="checkbox" />使用双尺度特征</label>
+              <small>额外看更短的笔迹，适合试验署名和短句。首次运行较慢。</small>
+            </div>
+          </div>
+          <div id="labStrategy"></div>
+          <fieldset id="labScoring">
+            <legend>用哪些作者标注给预测打分？</legend>
+            <small>模型先独立识别，再和这里选的答案对照。换一个选项只会改变评分和错误高亮。</small>
+            <label
+              ><input
+                type="radio"
+                name="scoreSource"
+                id="confirmedOnly"
+                checked />只用已确认的标注（推荐）<span id="confirmedCount"></span
+            ></label>
+            <label
+              ><input type="radio" name="scoreSource" id="reviewed" />使用全部标注，包括未确认的<span
+                id="allCount"
+              ></span
+            ></label>
+            <small id="reviewHint" aria-live="polite"></small>
+          </fieldset>
+        </div>
+        <div id="labActions">
+          <button id="labRun" class="primary">运行实验</button><small id="labStatus" role="status"></small>
+        </div>
+      </div>
+      <div id="labView">
+        <div class="labTools">
+          <label>图片名称<select id="labImage"></select></label>
+          <button id="labPrev" aria-label="上一张">‹</button
+          ><button id="labNext" aria-label="下一张">›</button>
+          <i></i>
+          <button id="labMinus" aria-label="缩小对照">−</button
+          ><button id="labFit" title="恢复适应大小">100%</button
+          ><button id="labPlus" aria-label="放大对照">＋</button>
+        </div>
+        <div id="labNotice" role="status" hidden></div>
+        <div id="labPanes">
+          <div>
+            <label
+              >对照<select id="labBase">
+                <option value="">评分答案</option>
+              </select></label
+            >
+            <div id="labLeft"></div>
+          </div>
+          <div>
+            <b id="labTitle">模型预测</b>
+            <div id="labRight"></div>
+          </div>
+        </div>
+        <div class="labTools">
+          <label><input type="checkbox" id="labErrors" />仅标出错误</label
+          ><button id="prevError" aria-label="上一个错误">‹</button><button id="nextError">下一个错误</button
+          ><i></i><small>同步缩放，拖动平移</small>
+        </div>
+      </div>
+      <div id="labReport">
+        <h2>实验结果</h2>
+        <div id="labMetrics"></div>
+        <details>
+          <summary>如何看评分</summary>
+          <small
+            >准确率按采样点统计，在测试范围内一对一匹配作者。红框表示该段有归属错误。分界 F1
+            只计完整核对行，容差 64 像素。</small
+          >
+        </details>
+        <h2>实验历史</h2>
+        <small>保留最近 12 次，退出工程前可导出。</small>
+        <div id="labHistory"></div>
+        <button id="saveMetrics">导出 CSV</button> <button id="saveRuns">导出 JSON</button>
+      </div>
+    </div>
   </body>
 </html>

@@ -23,6 +23,8 @@ def sources(session):
     for pid in session.page_order:
         page = session.serialize_page(pid)
         for sp in sorted(page["spans"], key=lambda s: (s["line_idx"], s["x_start"])):
+            if sp.get("excluded"):
+                continue
             yield page, sp, source_id(page, sp)
 
 
