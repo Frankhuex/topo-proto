@@ -107,7 +107,10 @@ function refresh(data, changed = true) {
     zoom = 1;
     view.scrollTo(0, 0);
   }
-  if (changed) mark(true);
+  if (changed) {
+    annotationVersion++;
+    mark(true);
+  }
   $("project").textContent = state.project_name;
   $("model").textContent = state.encoder;
   $("undo").disabled = !state.can_undo;
@@ -832,7 +835,7 @@ for (const el of document.querySelectorAll(".info")) {
         help.textContent = el.dataset.help;
         help.hidden = false;
         const r = el.getBoundingClientRect();
-        const rail = dialog ? 0 : $("right").getBoundingClientRect().left;
+        const rail = dialog || el.closest("#lab") ? 0 : $("right").getBoundingClientRect().left;
         help.style.left =
           (rail > help.offsetWidth + 16
             ? rail - help.offsetWidth - 8
@@ -1126,6 +1129,13 @@ document.onkeydown = (e) => {
   }
   if (e.target.matches("input,select,textarea") || document.querySelector("dialog[open]")) return;
   if (!workspace || !state) return;
+  if (mode === "lab") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      $("save").click();
+    }
+    return;
+  }
   const key = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && ["z", "s"].includes(key)) {
     e.preventDefault();
@@ -1244,6 +1254,9 @@ async function release() {
 async function beginEditor(id, path, body) {
   const data = await request("api/workspaces", { project_id: id });
   runs = [];
+  currentRun = null;
+  labPage = null;
+  runNumber = 0;
   labInitialized = false;
   workspace = data.workspace;
   projectId = data.id;
@@ -1433,6 +1446,12 @@ function displayMode(next) {
   clearBox();
   $("boxTool").hidden = next !== "annotation";
   mode = next;
+  main.hidden = mode === "lab";
+  $("lab").hidden = mode !== "lab";
+  $("bamboo").hidden = mode === "lab";
+  $("labOpen").classList.toggle("active", mode === "lab");
+  $("undo").hidden = mode === "lab";
+  if (mode !== "lab") ++countVersion;
   main.classList.toggle("proof", mode === "proof");
   main.classList.toggle("preview", mode === "preview");
   $("proofPanel").hidden = mode !== "proof";
@@ -1472,7 +1491,7 @@ async function flushEdits() {
 async function setMode(next) {
   if (draft) throw Error("请先完成分界线调整");
   await flushEdits();
-  if (next !== "annotation") receiveProof(await request("api/manuscript"));
+  if (next === "proof" || next === "preview") receiveProof(await request("api/manuscript"));
   selected = null;
   focusKey = null;
   displayMode(next);
@@ -1789,10 +1808,10 @@ async function countScoring() {
   const counts = { total: 0, confirmed: 0 };
   scoreCounts = null;
   showScoring();
-  const pages = $("labScope").value === "all" ? state.pages : [page];
+  const pages = $("labScope").value === "all" ? state.pages : [labPage];
   try {
     for (const item of pages) {
-      const data = item.page_id === page.page_id ? page : await request(pageURL(item.page_id));
+      const data = item.page_id === labPage.page_id ? labPage : await request(pageURL(item.page_id));
       if (version !== countVersion) return;
       for (const span of data.spans) {
         if (span.excluded) continue;
@@ -1806,7 +1825,7 @@ async function countScoring() {
     if (version === countVersion) $("reviewHint").textContent += " 暂时无法统计段数。";
   }
 }
-$("lab").addEventListener("close", () => ++countVersion);
+
 $("labScope").onchange = () => {
   $("confirmedOnly").checked = true;
   explainExperiment();
@@ -1814,7 +1833,8 @@ $("labScope").onchange = () => {
 };
 $("labSeed").onchange = explainExperiment;
 $("confirmedOnly").onchange = $("reviewed").onchange = showScoring;
-let labInitialized = false;
+let labInitialized = false,
+  annotationVersion = 0;
 $("labReset").onclick = () => {
   writeStrategy($("labStrategy"), labControl, {
     routing_mode: "segment",
@@ -1823,142 +1843,353 @@ $("labReset").onclick = () => {
     min_segment_len: 4,
   });
 };
-$("labOpen").onclick = () => {
-  if (!page || busy || draft) return toast("请先选择图片并完成当前操作");
-  if (!labInitialized) {
-    writeStrategy($("labStrategy"), labControl, readStrategy());
-    labInitialized = true;
-    $("compare").checked = $("multiscale").checked = false;
-    $("labSeed").value = "cold";
-    $("labScope").value = "page";
-  }
-  $("compare").onchange();
-  $("labScope").onchange();
-  $("labStatus").textContent = "";
-  $("labResult").replaceChildren();
-  historyRows();
-  $("lab").showModal();
+let runs = [],
+  currentRun = null,
+  labPage,
+  runNumber = 0,
+  errorIndex = -1;
+const labPane = (id) => {
+  $("lab").dataset.pane = id;
+  for (const btn of $("labNav").children) btn.classList.toggle("active", btn.dataset.pane === id);
 };
+for (const btn of $("labNav").children) btn.onclick = () => labPane(btn.dataset.pane);
+function runTitle(r) {
+  return (
+    "#" + r.number + " " + Array.from($("mode").options).find((o) => o.value === r.params.routing_mode).text
+  );
+}
+function samePage(r, p) {
+  return r?.pages.find((q) => q.page_id === p.page_id && q.image_version === p.image_version);
+}
+function labConfig() {
+  return {
+    page_id: $("labScope").value === "all" ? null : labPage.page_id,
+    reference: $("labSeed").value === "reference",
+    reviewed: $("reviewed").checked,
+    multiscale: $("multiscale").checked,
+    params: readStrategy(labControl),
+  };
+}
+function labNotice() {
+  const n = $("labNotice");
+  n.hidden = true;
+  if (!currentRun) return;
+  const config = labConfig();
+  const changed =
+    ["page_id", "reference", "reviewed", "multiscale"].some((k) => config[k] !== currentRun[k]) ||
+    Object.entries(config.params).some(
+      ([k, v]) => !(k === "routing_mode" && $("compare").checked) && v !== currentRun.params[k],
+    );
+  const p = samePage(currentRun, labPage);
+  if (!p) n.textContent = "所选实验没有这张图片的预测。可运行新实验或切换历史记录。";
+  else if (currentRun.annotationVersion !== annotationVersion)
+    n.textContent = "工程已更新，当前对照和评分保留实验当时的标注。请重新运行以使用最新标注。";
+  else if (changed) n.textContent = "当前设置与 " + runTitle(currentRun) + " 不同，画面仍显示该次结果。";
+  else return;
+  n.hidden = false;
+}
+$("labOptions").addEventListener("input", () => queueMicrotask(labNotice));
+$("labOptions").addEventListener("change", labNotice);
+$("labReset").addEventListener("click", labNotice);
+
+$("labOpen").onclick = () =>
+  run(async () => {
+    if (!page || draft) throw Error("请先选择图片并完成当前操作");
+    if (mode === "lab") return;
+    await setMode("lab");
+    if (!labInitialized) {
+      writeStrategy($("labStrategy"), labControl, readStrategy());
+      labInitialized = true;
+      $("compare").checked = $("multiscale").checked = $("labErrors").checked = false;
+      $("labSeed").value = "cold";
+      $("labScope").value = "page";
+      $("labStatus").textContent = "";
+      $("labBase").replaceChildren(new Option("评分答案", ""));
+    }
+    $("labReport").scrollTop = 0;
+    $("labImage").replaceChildren(...state.pages.map((p) => new Option(p.display_name, p.page_id)));
+    $("compare").onchange();
+    labPane(currentRun ? "labView" : "labOptions");
+    setLabPage(page, true);
+    historyRows();
+  });
+function setLabPage(p, entering = false) {
+  const previous = labPage;
+  labPage = p;
+  $("labImage").value = p.page_id;
+  $("labImage").title = p.display_name;
+  $("labPrev").disabled = $("labImage").selectedIndex <= 0;
+  $("labNext").disabled = $("labImage").selectedIndex >= state.pages.length - 1;
+  errorIndex = -1;
+  if ((entering && previous !== p) || ($("labScope").value === "page" && previous?.page_id !== p.page_id))
+    $("confirmedOnly").checked = true;
+  explainExperiment();
+  if (entering || $("labScope").value === "page") countScoring();
+  resetCamera();
+  renderLab();
+}
+async function goLabPage(pid) {
+  if (pid === labPage.page_id) return;
+  try {
+    setLabPage(pid === page.page_id ? page : await request(pageURL(pid)));
+  } finally {
+    $("labImage").value = labPage.page_id;
+  }
+}
+$("labImage").onchange = () => run(() => goLabPage($("labImage").value));
+for (const [key, offset] of [
+  ["labPrev", -1],
+  ["labNext", 1],
+])
+  $(key).onclick = () => run(() => goLabPage(state.pages[$("labImage").selectedIndex + offset].page_id));
+
 $("labRun").onclick = () =>
   run(async () => {
-    $("labStatus").textContent = "正在独立预测…";
-    $("labRun").disabled = true;
-    $("labOptions").inert = true;
-    $("lab").oncancel = (e) => e.preventDefault();
-    $("lab").querySelector("[data-close]").disabled = true;
+    const config = labConfig();
+    const modes = $("compare").checked
+      ? ["segment", "line", "whole", "topo", "token"]
+      : [config.params.routing_mode];
+    $("lab").inert = true;
     try {
-      const params = readStrategy(labControl);
-      const modes = $("compare").checked
-        ? ["segment", "line", "whole", "topo", "token"]
-        : [params.routing_mode];
       for (const routing_mode of modes) {
+        $("labStatus").textContent = "正在识别 " + (modes.indexOf(routing_mode) + 1) + " / " + modes.length;
         const result = await request("api/experiment", {
-          page_id: $("labScope").value === "all" ? null : page.page_id,
-          reference: $("labSeed").value === "reference",
-          reviewed: $("reviewed").checked,
-          multiscale: $("multiscale").checked,
-          params: { ...params, routing_mode },
+          ...config,
+          params: { ...config.params, routing_mode },
         });
-        $("labStatus").textContent = "完成 " + result.pages.length + " 页预测";
-        result.time = new Date().toISOString();
-        result.project = state.project_name;
-        result.revision = revision;
+        Object.assign(result, {
+          page_id: config.page_id,
+          number: ++runNumber,
+          annotationVersion,
+          time: new Date().toISOString(),
+          project: state.project_name,
+          revision,
+        });
         runs = [result, ...runs].slice(0, 12);
+        currentRun = result;
+        errorIndex = -1;
         historyRows();
-        showExperiment(result);
+        renderLab();
       }
+      $("labReport").scrollTop = 0;
+      $("labStatus").textContent = "完成 " + modes.length + " 次实验，未改动标注";
+      labPane("labView");
     } catch (e) {
       $("labStatus").textContent = e.message;
+      toast(e.message);
     } finally {
-      $("labRun").disabled = false;
-      $("labOptions").inert = false;
-      $("lab").oncancel = null;
-      $("lab").querySelector("[data-close]").disabled = false;
+      $("lab").inert = false;
     }
   });
-function showExperiment(result) {
-  const root = $("labResult");
-  root.replaceChildren();
-  node("p", result.time + " / " + strategyLabel(result.params), root);
-  const picker = node("select", "", node("label", "图片名称", root));
-  result.pages.forEach((p, i) => picker.add(new Option(p.name, i)));
-  const area = node("div", "", root, "labBar");
-  picker.onchange = () => {
-    area.replaceChildren();
-    const p = result.pages[picker.value];
-    for (const [title, spans] of [
-      ["人工真值", p.truth],
-      ["模型预测", p.predictions],
-    ]) {
-      const col = node("div", "", area, "labCol");
-      node("h3", title + " (" + spans.length + ")", col);
-      const svg = shape("svg", { viewBox: [0, 0, p.width, p.height].join(" ") }, col);
-      shape("image", { href: imageURL(p), width: p.width, height: p.height }, svg);
-      for (const s of spans) {
-        const color = s.error
-          ? "#dc2626"
-          : title === "人工真值"
-            ? s.color
-            : (s.matched_color ?? "hsl(" + ((s.author_id * 137.51) % 360) + " 76% 40%)");
-        const poly = shape("polygon", { points: s.polygon.join(" "), fill: color, stroke: color }, svg);
-        if (s.error) {
-          poly.style.strokeWidth = "4px";
-          poly.style.fillOpacity = ".36";
-        }
-        shape("title", {}, poly).textContent = title === "人工真值" ? s.author_name : "预测组 " + s.author_id;
-      }
-    }
-  };
-  picker.onchange();
+
+function errors() {
+  return currentRun?.pages.flatMap((p) => p.predictions.filter((s) => s.error).map((s) => ({ p, s }))) ?? [];
 }
-let runs = [];
+function locateError(delta) {
+  return run(async () => {
+    const list = errors();
+    if (!list.length) return;
+    const i =
+      errorIndex < 0 ? (delta < 0 ? list.length - 1 : 0) : (errorIndex + delta + list.length) % list.length;
+    const { p, s } = list[i];
+    if (!state.pages.some((q) => q.page_id === p.page_id && q.image_version === p.image_version))
+      throw Error("该图片已移除，请重新运行实验");
+    await goLabPage(p.page_id);
+    errorIndex = i;
+    const [x, y, r, b] = s.bbox;
+    camera = {
+      x: (x + r) / 2,
+      y: (y + b) / 2,
+      zoom: Math.min(10, Math.max(2, (p.width / Math.max(1, r - x)) * 0.85)),
+    };
+    labPane("labView");
+    renderLab();
+  });
+}
+$("prevError").onclick = () => locateError(-1);
+$("nextError").onclick = () => locateError(1);
+let camera;
+function resetCamera() {
+  camera = { zoom: 1, x: labPage.image_width / 2, y: labPage.image_height / 2 };
+}
+function syncCamera() {
+  const w = labPage.image_width / camera.zoom,
+    h = labPage.image_height / camera.zoom;
+  camera.x = Math.max(w / 2, Math.min(labPage.image_width - w / 2, camera.x));
+  camera.y = Math.max(h / 2, Math.min(labPage.image_height - h / 2, camera.y));
+  for (const svg of $("labPanes").querySelectorAll("svg"))
+    svg.setAttribute("viewBox", [camera.x - w / 2, camera.y - h / 2, w, h].join(" "));
+  $("labFit").textContent = Math.round(camera.zoom * 100) + "%";
+}
+function zoomLab(factor, point = camera) {
+  const old = camera.zoom;
+  camera.zoom = Math.min(16, Math.max(1, old * factor));
+  camera.x += (point.x - camera.x) * (1 - old / camera.zoom);
+  camera.y += (point.y - camera.y) * (1 - old / camera.zoom);
+  syncCamera();
+}
+$("labPlus").onclick = () => zoomLab(1.35);
+$("labMinus").onclick = () => zoomLab(1 / 1.35);
+$("labFit").onclick = () => {
+  resetCamera();
+  syncCamera();
+};
+function bindCamera(svg) {
+  let drag;
+  svg.onwheel = (e) => {
+    e.preventDefault();
+    zoomLab(
+      e.deltaY < 0 ? 1.18 : 1 / 1.18,
+      new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()),
+    );
+  };
+  svg.onpointerdown = (e) => {
+    svg.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, cx: camera.x, cy: camera.y, scale: svg.getScreenCTM().a };
+  };
+  svg.onpointermove = (e) => {
+    if (!drag) return;
+    camera.x = drag.cx - (e.clientX - drag.x) / drag.scale;
+    camera.y = drag.cy - (e.clientY - drag.y) / drag.scale;
+    syncCamera();
+  };
+  svg.onlostpointercapture = () => (drag = null);
+}
+function labScan(id, spans, truth = false) {
+  const root = $(id);
+  root.replaceChildren();
+  const svg = shape("svg", {}, root);
+  shape("image", { href: imageURL(labPage), width: labPage.image_width, height: labPage.image_height }, svg);
+  const focus = errors()[errorIndex]?.s;
+  for (const s of spans) {
+    if (!truth && $("labErrors").checked && !s.error) continue;
+    const color = s.error
+      ? "#dc2626"
+      : truth
+        ? s.color
+        : (s.matched_color ?? "hsl(" + ((s.author_id * 137.51) % 360) + " 76% 40%)");
+    const poly = shape("polygon", { points: s.polygon.join(" "), fill: color, stroke: color }, svg);
+    if (s.error) {
+      poly.style.strokeWidth = s === focus ? "5px" : "3px";
+      poly.style.fillOpacity = ".32";
+    }
+    shape("title", {}, poly).textContent = truth ? s.author_name : "预测组 " + s.author_id;
+  }
+  bindCamera(svg);
+}
+function renderLab() {
+  const p = samePage(currentRun, labPage);
+  const picker = $("labBase"),
+    last = picker.value;
+  picker.replaceChildren(new Option(p ? "评分答案" : "现有标注", ""));
+  for (const r of runs)
+    if (r !== currentRun && samePage(r, labPage)) picker.add(new Option(runTitle(r), r.number));
+  if (Array.from(picker.options).some((o) => o.value === last)) picker.value = last;
+  const base = samePage(
+    runs.find((r) => r.number === Number(picker.value)),
+    labPage,
+  );
+  labScan("labLeft", base?.predictions ?? p?.truth ?? labPage.spans.filter((s) => !s.excluded), !base);
+  $("labTitle").textContent = p ? runTitle(currentRun) + " 预测" : "原图，待预测";
+  labScan("labRight", p?.predictions ?? []);
+  syncCamera();
+  const count = errors().length;
+  $("nextError").disabled = $("prevError").disabled = !count;
+  $("nextError").textContent = count
+    ? "下一处错误 " + (errorIndex < 0 ? "共 " + count : errorIndex + 1 + " / " + count)
+    : "无错误定位";
+  labNotice();
+}
+$("labBase").onchange = $("labErrors").onchange = renderLab;
+
+async function inspectRun(r, restore) {
+  const target = r.pages.find((p) =>
+    state.pages.some((q) => q.page_id === p.page_id && q.image_version === p.image_version),
+  );
+  if (!target) throw Error("实验图片已移除");
+  if (!samePage(r, labPage)) await goLabPage(target.page_id);
+  currentRun = r;
+  errorIndex = -1;
+  if (restore) {
+    $("compare").checked = false;
+    $("labScope").value = r.page_id ? "page" : "all";
+    $("labSeed").value = r.reference ? "reference" : "cold";
+    $("multiscale").checked = r.multiscale;
+    $(r.reviewed && r.annotationVersion === annotationVersion ? "reviewed" : "confirmedOnly").checked = true;
+    writeStrategy($("labStrategy"), labControl, r.params);
+    $("compare").onchange();
+    explainExperiment();
+    countScoring();
+    labPane("labOptions");
+    $("labStatus").textContent = "已回填 " + runTitle(r) + " 的参数";
+    document.querySelector(".labScroll").scrollTop = 0;
+  } else labPane("labView");
+  historyRows();
+  renderLab();
+}
+function accuracy(m) {
+  return m.num_samples ? (100 * m.hungarian_acc).toFixed(1) + "%" : "未评分";
+}
 function historyRows() {
-  const root = $("history");
+  const metrics = $("labMetrics"),
+    root = $("labHistory");
+  metrics.replaceChildren();
   root.replaceChildren();
   $("saveMetrics").disabled = $("saveRuns").disabled = !runs.length;
-  for (const r of runs) {
-    const m = r.metrics;
-    const row = node("div", "", root, "runRow");
-    const inspect = button(row, "查看", () => showExperiment(r));
-    inspect.title = strategyLabel(r.params);
+  if (!currentRun) {
+    node("p", "运行实验后，在这里查看准确率和错误区域。", metrics);
+    return;
+  }
+  const r = currentRun,
+    m = r.metrics;
+  node("b", runTitle(r), metrics);
+  node(
+    "small",
+    (r.page_id ? r.pages[0].name : "全书 " + r.pages.length + " 页") +
+      " / " +
+      (r.reviewed ? "全部标注" : "已确认标注"),
+    metrics,
+  );
+  if (m.num_samples) {
+    const grid = node("div", "", metrics, "metricsGrid");
+    for (const [label, value] of [
+      ["准确率", accuracy(m)],
+      ["分界 F1", m.boundary_f1 ?? "—"],
+      ["ARI", m.ari],
+      ["NMI", m.nmi],
+      ["预测 / 实际人数", m.k_pred + " / " + m.k_true],
+      ["采样点", m.num_samples],
+    ]) {
+      const cell = node("div", "", grid);
+      node("small", label, cell);
+      node("b", value, cell);
+    }
+    const n = errors().length;
+    if (n) button(metrics, "定位错误段（" + n + "）", () => locateError(1)).className = "errorLink";
+    else node("small", "评分区域内未发现归属错误", metrics);
+  } else node("p", "没有可评分的标注，仅显示预测。", metrics);
+  for (const item of runs) {
+    const row = node("div", "", root, "runRow" + (item === r ? " current" : ""));
+    node("b", runTitle(item) + "   " + accuracy(item.metrics), row);
     node(
-      "span",
-      (r.multiscale ? "双尺度 / " : "单尺度 / ") +
-        r.pages[0].name +
-        " 等 " +
-        r.pages.length +
-        " 页 / " +
-        (r.reference ? "参考" : "空库") +
+      "small",
+      (item.page_id ? item.pages[0].name : "整本书") +
         " / " +
-        (r.reviewed ? "全量" : "已确认") +
+        (item.multiscale ? "双尺度" : "单尺度") +
         " / " +
-        strategyLabel(r.params),
+        (item.reference ? "参考库" : "空库"),
       row,
     );
-    node(
-      "strong",
-      m.num_samples
-        ? "准确率 " +
-            (m.hungarian_acc * 100).toFixed(1) +
-            "%  ARI " +
-            m.ari +
-            "  NMI " +
-            m.nmi +
-            "  人数 " +
-            m.k_pred +
-            "/" +
-            m.k_true +
-            "  F1 " +
-            (m.boundary_f1 ?? "—") +
-            "  采样 " +
-            m.num_samples
-        : "无可评分真值",
-      row,
-    );
+    const detail = node("details", "", row);
+    node("summary", "参数详情", detail);
+    node("small", strategyLabel(item.params), detail);
+    button(row, "查看", () => run(() => inspectRun(item, false)));
+    button(row, "回填参数", () => run(() => inspectRun(item, true)));
   }
 }
 function exportRuns(csv) {
   const rows = runs.map((r) => ({
+    number: r.number,
     time: r.time,
     multiscale: r.multiscale,
     revision: r.revision,
